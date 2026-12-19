@@ -123,6 +123,7 @@ static constexpr bool kShowFasterSoundEffects = true;
 #ifndef MELEE_NO_SLIPPI
 #include "arena_panel.h"
 #include "chat_overlay.h"
+#include "live_fighter.h"
 #include "live_view.h"   // the live 3D fighters' textures, kept out of the HDR vertex pass
 #include "../host/mouse_menu.h"   // chat on screen
 #include "slippi_arena.h"
@@ -2777,7 +2778,10 @@ void load_pc_settings(RenderOptions& options, int& volume) {
       else if (key == "match_to_front") host::g_match_to_front = value != "0";
       else if (key == "gamelanguage") host::g_game_language.store(value == "1" ? 1 : value == "2" ? 2 : 0);
       else if (key == "cpu_20xx") options.cpu_20xx = value == "1";
-      else if (key == "freeze_fd") options.freeze_fd = value == "1";
+      else if (key == "freeze_fd" || key == "alt_battlefield") {
+        if (key == "freeze_fd") options.freeze_fd = value == "1";
+        else options.alt_battlefield = value == "1";
+      }
       else if (key.size() == 9 && key.compare(0, 8, "tag_bind") == 0 && key[8] >= '0' && key[8] <= '3')
         options.tag_bind[key[8] - '0'] = std::clamp(std::atoi(value.c_str()), 0, 11);
       else if (key == "hide_ko_explosions") options.hide_ko_explosions = value == "1";
@@ -2787,7 +2791,10 @@ void load_pc_settings(RenderOptions& options, int& volume) {
       else if (key == "community_codes") options.community_codes = (uint32_t)std::strtoul(value.c_str(), nullptr, 16) & (MU_DISPLAY_OPTION_CODES_ALL | MU_DISPLAY_OPTION_OFFLINE_CODES);
       else if (key == "unlock_all") options.unlock_all = value != "0";
       else if (key == "zelda_as_sheik") options.zelda_as_sheik = value == "1";
-      else if (key == "results_screen") options.results_screen = value != "0";
+      else if (key == "results_screen" || key == "results_screen_online") {   // one branch: this chain is at the compiler's nesting limit
+        if (key == "results_screen") options.results_screen = value != "0";
+        else options.results_screen_online = value == "1";
+      }
       else if (key == "training_hud" || key == "shffl_online_dpad") {
         if (key == "training_hud") options.training_hud = value != "0";
         else options.shffl_online_dpad = value == "1" ? 1 : value == "2" ? 2 : 0;
@@ -3105,6 +3112,7 @@ void load_pc_settings(RenderOptions& options, int& volume) {
   RenderOptions::live_cpu_20xx() = options.cpu_20xx;
   RenderOptions::live_clean_replays().store(options.clean_replays, std::memory_order_relaxed);
   RenderOptions::live_stadium_frozen() = options.stadium_frozen;
+  RenderOptions::live_alt_battlefield() = options.alt_battlefield;
   RenderOptions::live_freeze_fd() = options.freeze_fd;
   host::g_freeze_fd.store(options.freeze_fd, std::memory_order_relaxed);
   for (int i = 0; i < 4; ++i) host::g_tag_bind[i].store(options.tag_bind[i], std::memory_order_relaxed);
@@ -3119,6 +3127,7 @@ void load_pc_settings(RenderOptions& options, int& volume) {
   RenderOptions::live_unlock_all() = options.unlock_all;
   RenderOptions::live_zelda_as_sheik() = options.zelda_as_sheik;
   RenderOptions::live_results_screen() = options.results_screen;
+  RenderOptions::live_results_screen_online() = options.results_screen_online;
   RenderOptions::live_training_hud() = options.training_hud;
   host::window_set_shffl_online_dpad(options.shffl_online_dpad);
   RenderOptions::live_offline_delay() = options.offline_delay;
@@ -6045,6 +6054,7 @@ static bool write_settings_file_impl(const SettingsState& state, const RenderOpt
        << "\nmatch_to_front " << (host::g_match_to_front ? 1 : 0)
        << "\ngamelanguage " << host::g_game_language.load()
        << "\ncpu_20xx " << (options.cpu_20xx ? 1 : 0)
+       << "\nalt_battlefield " << (options.alt_battlefield ? 1 : 0)
        << "\nfreeze_fd " << (options.freeze_fd ? 1 : 0)
        << "\ntag_bind0 " << options.tag_bind[0] << "\ntag_bind1 " << options.tag_bind[1]
        << "\ntag_bind2 " << options.tag_bind[2] << "\ntag_bind3 " << options.tag_bind[3]
@@ -6059,6 +6069,7 @@ static bool write_settings_file_impl(const SettingsState& state, const RenderOpt
        << "\nunlock_all " << (options.unlock_all ? 1 : 0)
        << "\nzelda_as_sheik " << (options.zelda_as_sheik ? 1 : 0)
        << "\nresults_screen " << (options.results_screen ? 1 : 0)
+       << "\nresults_screen_online " << (options.results_screen_online ? 1 : 0)
        << "\ntraining_hud " << (options.training_hud ? 1 : 0)
        << "\nshffl_online_dpad " << options.shffl_online_dpad
 #ifndef MELEE_NO_SLIPPI
@@ -12034,6 +12045,10 @@ bool settings_frame(SettingsState& state, RenderOptions& options) {
         else ImGui::TextDisabled("%s", settings_lang::text("downloaded"));
       }
     }
+    if (settings_toggle("Victory screen online", &options.results_screen_online)) {
+      RenderOptions::live_results_screen_online() = options.results_screen_online;
+      changed = true;
+    }
     if (settings_toggle("Show results screen", &options.results_screen)) {
       RenderOptions::live_results_screen() = options.results_screen;
       changed = true;
@@ -12641,6 +12656,12 @@ bool settings_frame(SettingsState& state, RenderOptions& options) {
       }
     }
 #endif
+    if (settings_toggle("Alt Battlefield background", &options.alt_battlefield)) {
+      RenderOptions::live_alt_battlefield() = options.alt_battlefield;
+      changed = true;
+    }
+    if (ImGui::IsItemHovered())
+      ImGui::SetTooltip("%s", settings_lang::text("Show the single-player background on Battlefield in VS matches."));
     if (settings_toggle("Freeze Final Destination", &options.freeze_fd)) {
       RenderOptions::live_freeze_fd() = options.freeze_fd;
       host::g_freeze_fd.store(options.freeze_fd, std::memory_order_relaxed);
@@ -14841,7 +14862,11 @@ bool settings_frame(SettingsState& state, RenderOptions& options) {
     // resolve, MicrowavedFurby 12-15: "the 3D models seem too dark when HDR is enabled"): their vertices keep colour.
     ImTextureID live_ids[gx::live_view::kSlots] = {};
     for (int k = 0; k < gx::live_view::kSlots; ++k) { gx::live_view::View v; gx::live_view::get(k, &v); live_ids[k] = (ImTextureID)v.texture; }
+    uint64_t fighter_ids[gx::live_fighter::kSlots] = {};
+    gx::live_fighter::texture_ids(fighter_ids);
     auto live_tex = [&](const ImDrawCmd& cmd) {
+      if (!cmd.TexRef._TexData)
+        for (auto id : fighter_ids) if (id && cmd.TexRef._TexID == (ImTextureID)id) return true;
       if (cmd.TexRef._TexData) return false;
       for (ImTextureID id : live_ids) if (id && cmd.TexRef._TexID == id) return true;
       return false;
@@ -14849,7 +14874,8 @@ bool settings_frame(SettingsState& state, RenderOptions& options) {
     for (int list_index = 0; data && list_index < data->CmdListsCount; ++list_index) {
       ImDrawList* list = data->CmdLists[list_index];
       std::vector<bool> keep(list->VtxBuffer.Size, false);
-      if (!pq_textures.empty() || live_ids[0] || live_ids[1] || live_ids[2] || live_ids[3])
+      if (!pq_textures.empty() || std::any_of(std::begin(live_ids), std::end(live_ids), [](auto id){ return id != 0; }) ||
+          std::any_of(std::begin(fighter_ids), std::end(fighter_ids), [](auto id){ return id != 0; }))
         for (const ImDrawCmd& cmd : list->CmdBuffer) {
           if (cmd.UserCallback || (std::find(pq_textures.begin(), pq_textures.end(), cmd.TexRef._TexData) == pq_textures.end() && !live_tex(cmd))) continue;
           for (unsigned e = 0; e < cmd.ElemCount; ++e) {

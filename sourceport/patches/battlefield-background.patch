@@ -1,0 +1,52 @@
+--- a/src/melee/gr/grbattle.c
++++ b/src/melee/gr/grbattle.c
+@@ -141,6 +141,20 @@
+     isDemoFight = true;
+ }
+ 
++#ifdef MU_NATIVE
++/* Achilles1515's single-player background (04219D08 60000000). Keep the VS
++ * transitions running for their RNG calls. The setting only selects draws. */
++static void grBattle_DrawBackground(HSD_GObj* gobj, intptr_t pass)
++{
++    extern unsigned int mu_game_options2(void);
++    Ground* gp = GET_GROUND(gobj);
++    bool alt = (mu_game_options2() & 0x08000000u) != 0;
++    if (alt == (gp->map_id == 5)) {
++        grDisplay_801C5DB0(gobj, pass);
++    }
++}
++#endif
++
+ void grBattle_OnInit(void)
+ {
+     yakumono_param = Ground_GetYakumonoParam();
+@@ -153,6 +167,11 @@
+     } else {
+         grBattle_80219D84(3);
+         grBattle_80219D84(1);
++#ifdef MU_NATIVE
++        if (Stage_80225194() == St_Kind_Battle) {
++            grBattle_80219D84(5);
++        }
++#endif
+     }
+     grBattle_80219D84(6);
+     Ground_801C39C0();
+@@ -190,7 +209,15 @@
+         Ground* gp = GET_GROUND(gobj);
+         gp->x8_callback = NULL;
+         gp->xC_callback = NULL;
+-        GObj_SetupGXLink(gobj, grDisplay_801C5DB0, 3, 0);
++#ifdef MU_NATIVE
++        if (gobj_id >= 1 && gobj_id <= 5 && Stage_80225194() == St_Kind_Battle &&
++            !gm_8016B3D8()) {
++            GObj_SetupGXLink(gobj, grBattle_DrawBackground, 3, 0);
++        } else
++#endif
++        {
++            GObj_SetupGXLink(gobj, grDisplay_801C5DB0, 3, 0);
++        }
+ 
+         if (callbacks->callback3 != NULL) {
+             gp->x1C_callback = callbacks->callback3;

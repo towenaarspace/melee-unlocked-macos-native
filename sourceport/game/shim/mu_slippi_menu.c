@@ -2920,6 +2920,7 @@ static void vs_decide(GameModeState* state)
     MatchEnd* me = &gmVsMelee_VsExitInfo.match_end;
     int next = MU_SLP_STATE_CSS;
     int local;
+    int show_results = 0;
     ssize_t i;
 
     /* gmvsmode.c onExitVs */
@@ -2986,6 +2987,17 @@ static void vs_decide(GameModeState* state)
             mu_slippi_cleanup_connections();
         }
     }
+    /* ryuzumeyer 12-17 ("Is there any way to get victory screens in Direct and Unranked?"): with "Victory screen
+     * online" on, Direct, Unranked and Teams go through Melee's results screen to the character select, as Party
+     * does. Only this player's screen; the opponent's game goes on as before, and the connection stays. A YouGame
+     * Friends lobby (lobby.major) goes on to its next game as before. */
+    {
+        extern int mu_online_results(void);
+        show_results = (slp.mode == MU_SLP_MODE_UNRANKED || slp.mode == MU_SLP_MODE_DIRECT ||
+                        slp.mode == MU_SLP_MODE_TEAMS) && next == MU_SLP_STATE_CSS && mu_online_results() &&
+                       !mu_online_is_leaving() && !lobby.major;   /* a YouGame Friends lobby keeps its own flow */
+        if (show_results) next = MU_SLP_STATE_RESULTS;
+    }
     gm_SetNextGameModeStateId((u8) next);
 
     slp.is_winner = (s8) won_last_game(local);
@@ -3004,7 +3016,7 @@ static void vs_decide(GameModeState* state)
 
     /* The gold winner text: fake who LRA-started (byte 0) and player 1's loser flag. Not for
      * Party (its results screen breaks); forced off in Teams and Ranked. */
-    if (slp.mode != MU_SLP_MODE_PARTY) {
+    if (slp.mode != MU_SLP_MODE_PARTY && !show_results) {   /* the results screen shows the true standings */
         u32 who = won_last_game(local) ? 1 : 0;
         me->x0 = (me->x0 & 0x00FFFFFFu) | (who << 24);
         me->player_standings[0].is_big_loser = who ? 0 : 1;

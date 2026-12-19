@@ -2851,6 +2851,9 @@ static int melee_main(int argc, char** argv) {
     gfx.capture_path = (std::filesystem::u8path(render_dump_dir) / "fd").u8string();
     gfx.capture_every = 1;
     gfx.fps_cap = 60;
+    // MicrowavedFurby 12-18 ("the rendered picture (framedump0.avi) is missing"): with HDR10 output on, the back buffer is
+    // 10-bit and frame capture skips every frame. The video is an 8-bit file anyway: this run draws in SDR.
+    gfx.hdr_output = false;
     o.audio_dump = (std::filesystem::u8path(render_dump_dir) / "dspdump.wav").u8string();
     render_dump::start(render_dump_dir);
     std::atexit([] { render_dump::finish(); });

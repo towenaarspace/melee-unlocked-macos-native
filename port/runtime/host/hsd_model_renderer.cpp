@@ -960,9 +960,11 @@ struct MaterialParams {
   bool translucent = false;
   bool unlit = false;
   bool emissive_boost = false;
+  bool fighter = false;
 };
 
 struct Triangle {
+  uint16_t cull = 0;
   Vertex v[3];
   int texture = -1;
   int texture2 = -1;
@@ -1217,6 +1219,10 @@ void read_pobj_geometry(Scene& s, uint32_t pobj, uint32_t owner_joint, const Mat
   }
 
   const uint16_t flags = f.u16(pobj + 0x0C);
+  // Preserve HSD face selection for fighters, including inverted outline
+  // meshes. Their near side otherwise covers the skin with a solid colour.
+  const uint16_t cull = mp.fighter ? flags & 0xC000u : 0;
+  if (cull == 0xC000u) return;
   const uint32_t blocks = f.u16(pobj + 0x0E);
   const uint32_t list = f.u32(pobj + 0x10);
   const uint32_t bind = f.u32(pobj + 0x14);
@@ -1403,6 +1409,7 @@ void read_pobj_geometry(Scene& s, uint32_t pobj, uint32_t owner_joint, const Mat
       t.v[0] = verts[i0];
       t.v[1] = verts[i1];
       t.v[2] = verts[i2];
+      t.cull = cull;
       t.texture = mp.texture;
       t.texture2 = mp.texture2;
       t.tex0_flags = mp.tex0_flags;
@@ -1827,6 +1834,8 @@ void rasterize_scene(const Scene& s, const Camera& cam, const LightingRig& light
       }
       const float den = (sy[1] - sy[2]) * (sx[0] - sx[2]) + (sx[2] - sx[1]) * (sy[0] - sy[2]);
       if (std::fabs(den) < 1e-4f) continue;
+      // Screen Y increases downwards. Clockwise triangles face the viewer.
+      if (t.cull & (den > 0 ? 0x4000u : 0x8000u)) continue;
       const float inv_den = 1.0f / den;
 
       const int x0 = std::max(0, (int)std::floor(std::min({sx[0], sx[1], sx[2]})));
@@ -2737,6 +2746,7 @@ void read_mobj_material(Scene& s, uint32_t mobj, bool is_fighter, MaterialParams
   mp.translucent = (rendermode & 0x40000000u) != 0;  // RENDER_XLU
   // Honor RENDER_DIFFUSE (0x04) == 0 as unlit/emissive on BOTH stages and fighters (Samus green visor!)
   mp.unlit = (rendermode & 0x04u) == 0;
+  mp.fighter = is_fighter;
   mp.emissive_boost = is_fighter && mp.unlit;
   const bool has_spec = (rendermode & 0x08u) != 0;   // RENDER_SPECULAR
 
@@ -4581,7 +4591,7 @@ std::shared_ptr<LiveFighterAsset> LiveFighterAsset::build(const uint8_t* costume
     k.m.tex1_blend = t.tex1_blend;
     k.m.tex1_uv_slot = t.tex1_uv_slot;
     k.m.flags = (t.unlit ? kLiveMatUnlit : 0u) | (t.emissive_boost ? kLiveMatEmissive : 0u) |
-                (t.translucent ? kLiveMatTranslucent : 0u);
+                (t.translucent ? kLiveMatTranslucent : 0u) | t.cull;
     const auto it = mat_index.find(k);
     if (it != mat_index.end()) return it->second;
     const uint32_t i = (uint32_t)im.materials.size();

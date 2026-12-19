@@ -2126,15 +2126,18 @@ uint32_t h_game_options2() {
   if (yougame::console::console_active()) return 0;
   if (yougame::tournament_active()) return 0; // Ranked-style play, no offline CPU/TE modifiers
   if (host::gameplay::vanilla_only()) return 0;
-  if (g_replaying) return g_replay_feature_options2;
+  const uint32_t background = gx::RenderOptions::live_alt_battlefield() ? MU_GAME_OPTION2_ALT_BATTLEFIELD : 0u;
+  if (g_replaying) return (g_replay_feature_options2 & ~MU_GAME_OPTION2_ALT_BATTLEFIELD) | background;
   return (gx::RenderOptions::live_te_options2() & te_words_mask2() &
-          ~(MU_GAME_OPTION2_STADIUM_FROZEN | MU_GAME_OPTION2_ARCADE_PACK | MU_GAME_OPTION2_SQUAD_STAGE_EXP)) |
+          ~(MU_GAME_OPTION2_STADIUM_FROZEN | MU_GAME_OPTION2_ARCADE_PACK | MU_GAME_OPTION2_SQUAD_STAGE_EXP |
+            MU_GAME_OPTION2_ALT_BATTLEFIELD | MU_GAME_OPTION2_ONLINE_RESULTS)) | background |
          cpu_20xx_bit() |
 #if MU_SQUAD
          (squad_stage_rules::effective() ? MU_GAME_OPTION2_SQUAD_STAGE_EXP : 0u) |
 #endif
          (gx::RenderOptions::live_stadium_frozen() ? MU_GAME_OPTION2_STADIUM_FROZEN : 0u) |   // a plain option, like 20XX CPUs
-         (mods::status().arcade ? MU_GAME_OPTION2_ARCADE_PACK : 0u);   // the recognised 2D-style build's codes
+         (mods::status().arcade ? MU_GAME_OPTION2_ARCADE_PACK : 0u) |   // the recognised 2D-style build's codes
+         (gx::RenderOptions::live_results_screen_online() ? MU_GAME_OPTION2_ONLINE_RESULTS : 0u);   // display only
 }
 // The 20XX Hack Pack training options for CPUs (Game tab), word 3: plain options, the game gates
 // them itself (mu_options3_offline: offline only, never in a TM-CE event).

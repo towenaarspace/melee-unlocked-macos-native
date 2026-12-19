@@ -359,7 +359,12 @@ class ReleaseWiringTest(unittest.TestCase):
         self.assertNotIn('version_line()', area)
         self.assertIn('ImGui::TextUnformatted(yougame::slippi_link_status(status).c_str())', area)
         online = source("port/runtime/hle/slippi_online.cpp")
-        self.assertIn('g_matchmaking->GetErrorMessage(), 120)', online)
+        # The Squad Strike hint is chosen before encoding this fixed-width field.
+        self.assertIn('std::string err_text = !g_forced_error.empty() ? g_forced_error : g_matchmaking->GetErrorMessage();', online)
+        self.assertIn('err_text.find("memory budget")', online)
+        self.assertIn('Turn off Training Mode CE', online)
+        self.assertIn('std::string err = convert_string_for_game(err_text, 120);', online)
+        self.assertIn('q.insert(q.end(), err.begin(), err.end());', online)
 
     def test_online_menu_visibility_is_independent_of_hidden_friends(self):
         menu = source("sourceport/game/shim/mu_slippi_menu.c")

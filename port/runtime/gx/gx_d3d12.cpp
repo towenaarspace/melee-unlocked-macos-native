@@ -5255,7 +5255,8 @@ void D3D12Backend::live_fighters_render() {
     }
   }
   const uint64_t uploads0 = live_fighter_->uploads();
-  live_fighter_->render(list_.Get(), draws, n, slot_, timer_freq_);
+  live_fighter_->render(list_.Get(), draws, n, slot_, timer_freq_,
+                        hdr_active_ ? (float)std::clamp(opts_.hdr_paper_white, 80, 500) : 0.0f);
   {
     static const bool debug = std::getenv("MELEE_RUI_LIVE_GPU_DEBUG") != nullptr;
     const double rt = n > 0 ? live_fighter_->render_us() : 0.0;

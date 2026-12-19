@@ -511,7 +511,7 @@ int main(int argc, char** argv) {
   using Clock = std::chrono::steady_clock;
 
   // 1. Metadata table checks
-  CHECK(renderer_cache_version() == 13u);
+  CHECK(renderer_cache_version() == 14u);
   for (int c = 0; c < 26; ++c) {
     CHECK(fighter_code(c) != nullptr);
     CHECK(fighter_slug(c) != nullptr);

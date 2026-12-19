@@ -304,6 +304,13 @@ inline void set_texture(int slot, uint64_t texture, int w, int h) {
   sl.tex_h = th;
 }
 
+// HDR overlays must leave the tint of already encoded fighter textures alone.
+inline void texture_ids(uint64_t* ids) {
+  auto& s = detail::state();
+  std::lock_guard<std::mutex> lock(s.mutex);
+  for (int i = 0; i < kSlots; ++i) ids[i] = s.slots[i].texture;
+}
+
 // The slots the overlay showed this frame, to be drawn now (each into its texture, at its tau).
 inline int take_draws(SlotDraw out[kSlots]) {
   auto& s = detail::state();

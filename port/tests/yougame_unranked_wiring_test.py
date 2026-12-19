@@ -73,7 +73,7 @@ using u8=unsigned char; using s8=signed char; using u32=unsigned;
 using ssize_t=long;
 #endif
 enum { MU_SLP_STATE_CSS, MU_SLP_STATE_GAME_SETUP, MU_SLP_STATE_RESULTS, MU_SLP_MODE_RANKED=0,
-MU_SLP_MODE_UNRANKED=1, MU_SLP_MODE_TEAMS=3, MU_SLP_MODE_PARTY=4, MU_SLP_MM_CONNECTION_SUCCESS=4,
+MU_SLP_MODE_UNRANKED=1, MU_SLP_MODE_DIRECT=2, MU_SLP_MODE_TEAMS=3, MU_SLP_MODE_PARTY=4, MU_SLP_MM_CONNECTION_SUCCESS=4,
 MU_SETUP_NEXT_GAME=1, MU_SETUP_TIEBREAK=2, MU_SETUP_SET_OVER=3,
 MU_YG_PRACTICE_WIN=1, MU_YG_PRACTICE_LOSS=2, MU_SLP_WINNER_LOST=0,
 gmVsMode_State_Results=0,gmVsMode_State_SuddenDeath=0,GM_MAX_PLAYERS=4,Gm_PKind_NA=3 };
@@ -86,7 +86,9 @@ struct { int local_index=0,connection_state=4; u8 game_info[32]{}; } last_match;
 struct MuRankedSet { int score[2]={2,1}; } set;
 static unsigned seed; unsigned* HSD_RandSeedPtr=&seed;
 int checks=0,next_state=-1,cleanup=0,end_mode=-1,practice_action=-1,finish_result=MU_SETUP_SET_OVER;
-bool cpu=false;
+bool cpu=false, show_online_results=false, leaving=false;
+struct { bool major=false; } lobby;
+int mu_online_results() { return show_online_results; }
 #define CHECK(x) do { ++checks; if(!(x)) { std::fprintf(stderr,"line %d: %s\n",__LINE__,#x);std::abort(); } } while(0)
 void gmVsMelee_ExitVs(GameModeState*,int,int) {}
 MatchExitInfo* gm_GetGameModeStateExitData(GameModeState*) { return &gmVsMelee_VsExitInfo; }
@@ -98,7 +100,7 @@ int mu_ranked_setup_finish_game(int,unsigned) { return finish_result; }
 struct VsData { struct { struct { unsigned stkind=8; } rules; } start; } vs_data;
 VsData* gmVsMelee_GetVsData() { return &vs_data; }
 int mu_ranked_practice() { return cpu; }
-int mu_online_is_leaving() { return 0; } // Slippi 3.7.0's Party leave; never set in these cases
+int mu_online_is_leaving() { return leaving; }
 const MuRankedSet* mu_ranked_set() { return &set; }
 void mu_ranked_practice_control(int a) { practice_action=a; }
 void mu_slippi_cmd(int,const u8* p,int,void*,int,void*) { end_mode=*p; }
@@ -131,6 +133,18 @@ namespace host { void log(const char*) {} }
 """
         cases = r"""
 int main() {
+    // Only the local player who chose results enters that scene. Keep the connection.
+    for(int mode : {MU_SLP_MODE_DIRECT, MU_SLP_MODE_UNRANKED, MU_SLP_MODE_TEAMS})
+    for(bool enabled : {false,true}) for(bool friends : {false,true}) for(bool quit : {false,true}) {
+        GameModeState state;
+        slp.mode=mode; show_online_results=enabled; lobby.major=friends; leaving=quit;
+        next_state=-1;
+        const int before=cleanup;
+        vs_decide(&state);
+        CHECK(next_state==(enabled && !friends && !quit ? MU_SLP_STATE_RESULTS : MU_SLP_STATE_CSS));
+        CHECK(cleanup==before);
+    }
+    lobby.major=false; leaving=false; show_online_results=true; // Even with it on, Ranked is unchanged.
     for(bool local : {false,true}) for(bool win : {false,true}) {
         cpu=local; slp.mode=0; finish_result=MU_SETUP_SET_OVER;
         set.score[0]=win?2:1;set.score[1]=win?1:2;

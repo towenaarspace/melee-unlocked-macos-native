@@ -3090,7 +3090,12 @@ void prepare_online_match_state(std::vector<uint8_t>& q) {
   if (lobby_plan) for (int port = 0; port < lobby_plan->ports && port < SLIPPI_PLAYER_MAX; ++port) identities[port].uid = lobby_plan->ids[port];
   for (const auto& player : identities) { std::string c = convert_connect_code_for_game(player.connect_code); q.insert(q.end(), c.begin(), c.end()); }
   for (const auto& player : identities) { std::string uid = player.uid; uid.resize(29); q.insert(q.end(), uid.begin(), uid.end()); }
-  std::string err = convert_string_for_game(!g_forced_error.empty() ? g_forced_error : g_matchmaking->GetErrorMessage(), 120);
+  std::string err_text = !g_forced_error.empty() ? g_forced_error : g_matchmaking->GetErrorMessage();
+  // ibarazaki 12-17 ("This platform cannot meet Squad Strike memory budgets", fixed by turning Training Mode CE off):
+  // that refusal says what to change. A mod that takes the game's memory is the usual cause.
+  if (err_text.find("memory budget") != std::string::npos && err_text.find("Mods") == std::string::npos)
+    err_text = "Not enough game memory for Squad Strike. Turn off Training Mode CE (and other big mods) in Mods, then restart.";
+  std::string err = convert_string_for_game(err_text, 120);
   q.insert(q.end(), err.begin(), err.end());
   q.insert(q.end(), block.begin(), block.end());
   std::string match_id = g_recent_mm_result.id;

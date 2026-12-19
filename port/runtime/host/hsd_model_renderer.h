@@ -19,7 +19,8 @@ namespace host::hsd_render {
 
 // Monotonic cache version; bump whenever visual output (lighting, framing, shading) improves
 // so persistent disk caches automatically regenerate.
-constexpr uint32_t kRendererCacheVersion = 13u;  // 13: G&W bust is a head-and-shoulders profile like the cast, Mewtwo bust faces the camera; 12: G&W lit through form normals, no LCD panel; busts re-measured (eye line 0.36, same head size, du), new door idles; 11: idle loops run tick by tick (true speed, continuous dynamics, up to 48 frames); 10: stages draw the models the match opens on (no background transitions); 9: G&W bust is his whole figure; 8: G&W bust on an LCD panel; 7: bust poses + same-size heads; 6: portraits to the knees; 5: still = loop frame 0
+constexpr uint32_t kRendererCacheVersion = 14u;  // 14: honour fighter mesh face culling
+// 13: G&W bust is a head-and-shoulders profile like the cast, Mewtwo bust faces the camera; 12: G&W lit through form normals, no LCD panel; busts re-measured (eye line 0.36, same head size, du), new door idles; 11: idle loops run tick by tick (true speed, continuous dynamics, up to 48 frames); 10: stages draw the models the match opens on (no background transitions); 9: G&W bust is his whole figure; 8: G&W bust on an LCD panel; 7: bust poses + same-size heads; 6: portraits to the knees; 5: still = loop frame 0
 uint32_t renderer_cache_version();
 
 // Removes from the Redesigned UI's HD render cache dir the files an earlier renderer version wrote
@@ -189,7 +190,7 @@ struct LiveFighterMaterial {
   uint32_t tex0_flags, tex1_flags;
   float tex1_blend;
   uint32_t tex1_uv_slot;
-  uint32_t flags;      // kLiveMat*
+  uint32_t flags;      // kLiveMat* and the POBJ face mask (0xC000)
   uint32_t pad;
 };
 static_assert(sizeof(LiveFighterMaterial) == 64, "LiveFighterMaterial layout is shared with the GPU");

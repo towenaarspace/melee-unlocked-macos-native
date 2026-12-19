@@ -640,6 +640,9 @@ typedef struct MuHostApi {
 /* The retail game without Legacy's always-on code set (Slippi's "General Codes" and "Lagless FoD",
  * built into the native game): for parity runs against the code-free recompilation. Read once at
  * boot, as Legacy applies those codes once. */
+/* "Victory screen online" (Settings > Game, ryuzumeyer 12-17): Direct, Unranked and Teams show Melee's results
+ * screen after each game on this player's screen (shim/mu_slippi_menu.c vs_decide), as Party does. */
+#define MU_GAME_OPTION2_ONLINE_RESULTS 0x80000000u   /* word 2 (h_game_options2): word 1's 0x8 is MU_GAME_OPT_SLIPPI_MENUS */
 #define MU_GAME_OPTION_VANILLA 0x4u
 #define MU_GAME_OPT_SLIPPI_MENUS 0x8u
 /* 20XX Tournament Edition features, native (M2). Offline only: the game ignores every one of them in
@@ -709,6 +712,7 @@ typedef struct MuHostApi {
 /* 0x00080000 to 0x00400000: the L-cancel flash choices (mu_lcancel_flash.h). */
 #define MU_GAME_OPTION2_TE_20XX_CPUS        0x00800000u   /* CPUs play with the 20XX Hack Pack's AI */
 #define MU_GAME_OPTION2_STADIUM_FROZEN      0x01000000u   /* Pokemon Stadium never transforms (offline, a plain option) */
+#define MU_GAME_OPTION2_ALT_BATTLEFIELD    0x08000000u   /* draw the single-player backdrop in VS */
 #define MU_GAME_OPTION2_ARCADE_PACK         0x02000000u   /* the recognised 2D-style mod build is the profile: its codes run natively (offline) */
 #define MU_GAME_OPTION2_SQUAD_STAGE_EXP    0x04000000u   /* the confirmed Squad Strike stage layout rule */
 #define MU_GAME_OPTION2_TE_TOURNAMENT_SAFE                                                        \

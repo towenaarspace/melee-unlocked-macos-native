@@ -103,6 +103,14 @@ int mu_skip_results(void)
     return (mu_game_options3() & 0x40000000u /* MU_GAME_OPTION3_SKIP_RESULTS */) != 0;
 }
 
+/* "Victory screen online" (ryuzumeyer 12-17): Direct, Unranked and Teams show the results screen after each game
+ * on this player's screen (mu_slippi_menu.c vs_decide). Only what this game draws changes. */
+int mu_online_results(void)
+{
+    unsigned int mu_game_options2(void);
+    return (mu_game_options2() & 0x80000000u /* MU_GAME_OPTION2_ONLINE_RESULTS */) != 0;
+}
+
 /* Slippi's optional "Widescreen 16:9" code, one MU_NATIVE branch per patched site with the code's own
  * values: cobj.c (camera aspect x 320/219 as it loads), lbbgflash.c (flash camera), ftdrawcommon.c
  * (fighters in the added sides draw), ifmagnify.c (bubbles) and ifnametag.c (tags). Read live, so like

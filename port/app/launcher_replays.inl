@@ -34,6 +34,34 @@ bool video_export_busy();
 bool video_export_rendering();
 void cancel_replay_video();
 void export_replay_video(const std::filesystem::path& file);
+// MicrowavedFurby 12-19: favourite replays (a gold star on the card, "Favourites only" in the Sort menu) and the
+// video of every replay shown, one after another. replay-favourites.txt beside the launcher: one full path a line.
+std::set<std::wstring> g_replay_favs; bool g_replay_favs_loaded=false;
+std::vector<std::filesystem::path> g_export_queue; int g_export_queue_total=0, g_export_queue_done=0;
+void clear_video_queue() {
+  g_export_queue.clear();
+  g_export_queue_total=g_export_queue_done=0;
+}
+std::wstring replay_fav_key(const std::filesystem::path& file) {
+  std::wstring k=file.lexically_normal().wstring();
+  for(auto& c:k) c=(wchar_t)towlower(c);
+  return k;
+}
+std::filesystem::path replay_favs_file() { return std::filesystem::u8path(g_dir)/L"replay-favourites.txt"; }
+void replay_favs_load() {
+  if(g_replay_favs_loaded) return;
+  g_replay_favs_loaded=true;
+  std::ifstream f(replay_favs_file(),std::ios::binary); std::string line;
+  while(std::getline(f,line)) { if(!line.empty()&&line.back()=='\r') line.pop_back(); if(!line.empty()) g_replay_favs.insert(replay_fav_key(std::filesystem::u8path(line))); }
+}
+void replay_favs_save() {
+  std::ofstream f(replay_favs_file(),std::ios::binary|std::ios::trunc);
+  for(const auto& k:g_replay_favs) f<<std::filesystem::path(k).u8string()<<"\n";
+}
+bool replay_is_fav(const std::filesystem::path& file) { replay_favs_load(); return g_replay_favs.count(replay_fav_key(file))>0; }
+void replay_view_build(int select,bool keep_scroll);
+void replay_count_status();
+std::filesystem::path video_export_folder();
 size_t g_replay_play_at=0;
 int g_replay_skipped=0;
 std::string g_replay_skip_reason;
@@ -261,6 +289,10 @@ void replay_context_menu(int x, int y) {
   AppendMenuW(menu,MF_STRING,1,L"Show in folder");
   // The replay plays once into a video file (MP4) in Videos\Melee Unlocked; the status line shows how far it is.
   AppendMenuW(menu,MF_STRING|(g_playing||g_building||video_export_busy()?MF_GRAYED:0),7,L"Export video (MP4)");
+  if(g_replay_visible.size()>1)
+    AppendMenuW(menu,MF_STRING|(g_playing||g_building||video_export_busy()?MF_GRAYED:0),10,
+                (L"Export videos of the "+std::to_wstring(g_replay_visible.size())+L" replays shown").c_str());
+  AppendMenuW(menu,MF_STRING,9,replay_is_fav(file)?L"Remove from favourites":L"Add to favourites");
   if(video_export_rendering()) AppendMenuW(menu,MF_STRING,8,L"Cancel video export");
   AppendMenuW(menu,MF_STRING,2,L"Delete (to the Recycle Bin)");
   // .slpz (replay_slpz.h): the same replay 8 to 12 times smaller; this library and the game play both.
@@ -286,8 +318,22 @@ void replay_context_menu(int x, int y) {
     slpz::decompress_file(file.u8string());
     PostMessageW(g_main,WM_COMMAND,MAKEWPARAM(ID_REPLAY_REFRESH,0),0);
   } else if(pick==7) {
+    clear_video_queue();
     export_replay_video(file);
+  } else if(pick==9) {
+    const auto k=replay_fav_key(file);
+    if(!g_replay_favs.erase(k)) g_replay_favs.insert(k);
+    replay_favs_save();
+    if(g_replay_favs_only) { replay_view_build(-1,false); replay_count_status(); }
+    else InvalidateRect(list,nullptr,FALSE);
+  } else if(pick==10) {
+    // The list's own order, top first: each one when the one before it is saved (video_export_message).
+    g_export_queue.clear();
+    for(int i:g_replay_visible) g_export_queue.push_back(g_replay_files[i]);
+    g_export_queue_total=(int)g_export_queue.size(); g_export_queue_done=0;
+    if(!g_export_queue.empty()) { const auto first=g_export_queue.front(); g_export_queue.erase(g_export_queue.begin()); export_replay_video(first); if(!video_export_busy()) clear_video_queue(); }
   } else if(pick==8) {
+    clear_video_queue();   // a cancel stops the rest too
     cancel_replay_video();
   } else if(pick==6) {
     // Or the game would compress them all again the next time it starts.
@@ -367,6 +413,7 @@ bool replay_short(const launcher::replay::Info& r) { return r.last_frame>-123&&r
 bool replay_listed(int index,const std::vector<std::wstring>& words) {
   const auto& r=g_replay_info[index];
   if(!g_replay_browsed.empty()&&g_replay_files[index]==g_replay_browsed) return true;
+  if(g_replay_favs_only&&!replay_is_fav(g_replay_files[index])) return false;
   if(g_replay_hide_short&&replay_short(r)) return false;
   if(words.empty()) return true;
   // What a search looks through: each player's connect code, name and character, the stage, the file name.
@@ -452,9 +499,12 @@ void replay_sort_caption() {
 void pick_replay_sort() {
   HMENU menu=CreatePopupMenu();
   for(int i=0;i<4;++i) AppendMenuW(menu,MF_STRING|(i==g_replay_sort?MF_CHECKED:0),1+i,widen(launcher::lang::tx(kReplaySorts[i])).c_str());
+  AppendMenuW(menu,MF_SEPARATOR,0,nullptr);
+  AppendMenuW(menu,MF_STRING|(g_replay_favs_only?MF_CHECKED:0),10,L"Favourites only");
   RECT r{}; GetWindowRect(g_replays[9],&r);
   const int pick=TrackPopupMenu(menu,TPM_RETURNCMD|TPM_NONOTIFY,r.left,r.bottom,0,g_main,nullptr);
   DestroyMenu(menu);
+  if(pick==10) { g_replay_favs_only=!g_replay_favs_only; save_ini(); replay_view_build(-1); replay_count_status(); return; }
   if(pick<1||pick>4||pick-1==g_replay_sort) return;
   g_replay_sort=pick-1; save_ini();
   replay_sort_caption(); replay_view_build(-1);
@@ -783,6 +833,7 @@ void video_export_game_ended(DWORD code) {
   if(g_export.cancelled) code=4;
   std::error_code ec;
   if(code!=0) {
+    clear_video_queue();
     fs::remove_all(g_export.work,ec);
     replay_status(code==4?"Video export cancelled.":"Video export stopped: the replay ended with an error. Check melee_port.log.");
     return;
@@ -833,6 +884,27 @@ void video_export_message(WPARAM what,LPARAM message) {
   std::unique_ptr<std::string> text(reinterpret_cast<std::string*>(message));
   g_export.muxing=false;
   replay_status(text?*text:std::string());
+  if(what!=101) {   // Preserve the encoder error. Never count a failed file as saved.
+    clear_video_queue();
+    replay_buttons();
+    return;
+  }
+  if(!g_export_queue.empty()||g_export_queue_total) {   // several videos: the next one, the folder once at the end
+    ++g_export_queue_done;
+    if(!g_export_queue.empty()) {
+      const auto next=g_export_queue.front(); g_export_queue.erase(g_export_queue.begin());
+      replay_buttons();
+      export_replay_video(next);
+      if(!video_export_busy()) clear_video_queue();
+      if(g_export.rendering) replay_status("Exporting video "+std::to_string(g_export_queue_done+1)+" of "+std::to_string(g_export_queue_total)+": "+g_export.name+". Right-click a replay to cancel.");
+      return;
+    }
+    replay_status("Saved "+std::to_string(g_export_queue_total)+" videos in "+video_export_folder().u8string()+".");
+    g_export_queue_total=g_export_queue_done=0;
+    ShellExecuteW(g_main,L"open",video_export_folder().wstring().c_str(),nullptr,nullptr,SW_SHOWNORMAL);
+    replay_buttons();
+    return;
+  }
   if(what==101) {   // show the new file, as Show in folder does for a replay
     const std::wstring args=L"/select,\""+g_export.out+L"\"";
     ShellExecuteW(g_main,L"open",L"explorer.exe",args.c_str(),nullptr,SW_SHOWNORMAL);
@@ -1117,6 +1189,10 @@ void draw_replay_card(DRAWITEMSTRUCT* item,HDC dc) {
   int x=card.left+S(16); const int cy=card.top+S(28);
   const int players=SaveDC(dc); IntersectClipRect(dc,card.left,card.top,del.left-S(8),card.bottom);
   if(replay.players.empty()) draw_text(dc,widen(replay.path.stem().u8string()),RECT{x,cy-S(12),del.left-S(8),cy+S(12)},replay_font(13,FW_SEMIBOLD),C_TEXT,DT_LEFT|DT_VCENTER|DT_SINGLELINE|DT_END_ELLIPSIS);
+  if(replay_is_fav(g_replay_files[index])) {   // a favourite: a gold star before the players
+    draw_text(dc,L"\x2605",RECT{x,cy-S(11),x+S(18),cy+S(11)},replay_symbols(13),RGB(0xF2,0xC1,0x4E),DT_CENTER|DT_VCENTER|DT_SINGLELINE);
+    x+=S(24);
+  }
   for(size_t i=0;i<replay.players.size();++i) {
     if(i) { const bool vs=replay.players.size()==2; draw_text(dc,vs?L"vs":L"\x00B7",RECT{x+S(4),cy-S(10),x+S(30),cy+S(10)},replay_font(12,FW_SEMIBOLD),C_DIM,DT_CENTER|DT_VCENTER|DT_SINGLELINE); x+=S(34); }
     x=draw_player_chip(dc,replay.players[i],replay.winner==(int)i,x,cy,C_CARD);

@@ -121,9 +121,10 @@ float4 sample_tex(int ti, float2 uv) {
 }
 float soft_shoulder(float c) { return c <= 0.82 ? max(0.0, c) : 0.82 + 0.18 * tanh((c - 0.82) / 0.34); }
 
-float4 shade(VO i, bool trans_pass) {
+float4 shade(VO i, bool trans_pass, bool front) {
   uint mid = i.mat & 0x7FFFFFFF;
   Mat m = Mats[mid];
+  if (m.flags & (front ? 0x4000u : 0x8000u)) discard;
   bool unlit = (m.flags & 1) != 0, emissive = (m.flags & 2) != 0;
   bool refl0 = (m.f0 & 15) == 1, refl1 = (m.f1 & 15) == 1;
   float3 N = float3(0, 0, 1), V = float3(0, 0, 1);
@@ -201,11 +202,11 @@ float4 shade(VO i, bool trans_pass) {
   return float4(outc * alpha, alpha);   // premultiplied
 }
 
-float4 PS_Opaque(VO i) : SV_Target { return shade(i, false); }
+float4 PS_Opaque(VO i, bool front : SV_IsFrontFace) : SV_Target { return shade(i, false, front); }
 // Triangles whose alpha can never fall under the cutout (prepare): depth tested and written before
 // the shading, so hidden fragments are never shaded
-[earlydepthstencil] float4 PS_OpaqueEarly(VO i) : SV_Target { return shade(i, false); }
-float4 PS_Trans(VO i) : SV_Target { return shade(i, true); }
+[earlydepthstencil] float4 PS_OpaqueEarly(VO i) : SV_Target { return shade(i, false, true); }
+float4 PS_Trans(VO i, bool front : SV_IsFrontFace) : SV_Target { return shade(i, true, front); }
 )";
 
 inline const char* kResolveShader = R"(
@@ -217,7 +218,7 @@ cbuffer P : register(b0) {
   float w, h, ao_strength, ao_rad;
   float zn, zf, outline_px, outline_on;
   float orr, org, orb, samples;
-  float translucent, pad0, pad1, pad2;
+  float translucent, paper_white, pad1, pad2;
 };
 #define NS 4
 static const float2 kVogel[12] = {
@@ -309,6 +310,14 @@ float4 PS(float4 pos : SV_Position) : SV_Target {
       if (tot > 1e-4) { rgb = (rgb * a + float3(orr, org, orb) * ring * (1.0 - a)) / tot; a = tot; }
     }
   }
+  // The overlay consumes PQ in HDR10. Convert the straight RGB once, preserving coverage.
+  if (paper_white > 0.0) {
+    float3 c = saturate(rgb);
+    float3 l = c <= 0.04045 ? c / 12.92 : pow((c + 0.055) / 1.055, 2.4);
+    const float3x3 to2020 = {0.6274, 0.3293, 0.0433, 0.0691, 0.9195, 0.0114, 0.0164, 0.0880, 0.8956};
+    float3 p = pow(mul(to2020, l) * (paper_white / 10000.0), 0.1593017578125);
+    rgb = pow((0.8359375 + 18.8515625 * p) / (1.0 + 18.6875 * p), 78.84375);
+  }
   return float4(rgb, a);
 }
 )";
@@ -325,7 +334,7 @@ struct ResolveConstants {
   float w, h, ao_strength, ao_rad;
   float zn, zf, outline_px, outline_on;
   float orr, org, orb, samples;
-  float translucent, pad0, pad1, pad2;
+  float translucent, paper_white, pad1, pad2;
 };
 static_assert(sizeof(ResolveConstants) == 64, "resolve constants");
 
@@ -756,6 +765,7 @@ class D3D12Renderer {
         const uint32_t mid = vs[v0].material & 0x7FFFFFFFu;
         if (mid >= mats.size()) return false;
         const auto& m = mats[mid];
+        if (m.flags & 0xC000u) return false;  // Face rejection must precede depth writes.
         float va = 1.0f;
         for (int c = 0; c < 3; ++c) va = std::min(va, vs[v0 + c].rgba[3]);
         const float ta = m.tex0 >= 0 && (size_t)m.tex0 < tex_min.size() ? tex_min[(size_t)m.tex0] : 1.0f;
@@ -939,7 +949,7 @@ class D3D12Renderer {
   // Records the frame's draws on `list` (its own heap, root signatures and pipelines; the caller sets
   // its own state again afterwards). `frame` is the frame in flight (0..frames-1) whose previous use
   // the GPU has finished; `timer_hz` the queue's timestamp frequency (0: no GPU timing).
-  void render(ID3D12GraphicsCommandList* list, const SlotDraw* draws, int n, int frame, uint64_t timer_hz) {
+  void render(ID3D12GraphicsCommandList* list, const SlotDraw* draws, int n, int frame, uint64_t timer_hz, float paper_white = 0.0f) {
     const auto t0 = std::chrono::steady_clock::now();
     if (!ready_ || !list) return;
     frame = std::clamp(frame, 0, frames_ - 1);
@@ -1180,6 +1190,7 @@ class D3D12Renderer {
       rc.org = sh.outline_rgb[1] / 255.0f;
       rc.orb = sh.outline_rgb[2] / 255.0f;
       rc.samples = (float)kSamples;
+      rc.paper_white = paper_white;
       rc.translucent = jobs[k].g->vertices > jobs[k].g->opaque_vertices ? 1.0f : 0.0f;
       list->SetGraphicsRoot32BitConstants(1, sizeof rc / 4, &rc, 0);
       list->DrawInstanced(3, 1, 0, 0);

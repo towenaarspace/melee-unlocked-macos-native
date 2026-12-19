@@ -324,6 +324,10 @@ struct RenderOptions {
   // gecko::option_offline_results (host.cpp); Source Port: MU_GAME_OPTION3_SKIP_RESULTS.
   bool results_screen = true;
   static bool& live_results_screen() { static bool value = true; return value; }
+  // "Victory screen online" (Game tab, ini key results_screen_online, off unless the file says 1): Direct, Unranked
+  // and Teams show Melee's results screen after each game, on this player's screen only (MU_GAME_OPTION2_ONLINE_RESULTS).
+  static bool& live_alt_battlefield() { static bool value = false; return value; }
+  static bool& live_results_screen_online() { static bool value = false; return value; }
   // "Show Training mode's HUD" (ini key training_hud, on unless the file says 0). Off, Training's own
   // speed, enemy and damage panels are not drawn while its menu is closed (MU_DISPLAY_HIDE_TRAINING_HUD).
   bool training_hud = true;
@@ -334,6 +338,8 @@ struct RenderOptions {
   // Audio > Mute character voices (Source Port): the fighters' voices play silent.
   static bool& live_mute_voices() { static bool value = false; return value; }
   bool offline_delay = false;
+  bool alt_battlefield = false;
+  bool results_screen_online = false;
   int offline_delay_frames = 2;  // independent of the online delay; enabled separately for old settings
   // Early inputs (Online, ini key early_inputs3, on unless the file says 0): controller changes go
   // to the other player the moment they happen (host/early_input.h). Applied with
