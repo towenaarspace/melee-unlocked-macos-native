@@ -7,6 +7,9 @@
 #include "../abi/mu_ghost_ai.h"
 
 namespace phillip_ai {
+#ifdef __APPLE__
+void shutdown_inference();
+#endif
 bool available(unsigned pro);                      // a policy for this pro is installed and onnxruntime loads
 // Without AVX: why Fight a pro is not offered yet (a speed check is running, or it was too slow); null otherwise.
 const char* unavailable_reason();

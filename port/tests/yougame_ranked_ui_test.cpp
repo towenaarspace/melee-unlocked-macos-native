@@ -4,7 +4,10 @@
 #include <cstring>
 #include "ranked_ui_renderer.h"
 #include "ranked_ui_badge.inc"
+#include "ranked_ui_icon.h"
 #include "../../sourceport/game/shim/mu_ranked_rank.c"
+static SlpCssRank scene{};
+static void* mu_slippi_css_slpcss() { return &scene; }
 #include "../../sourceport/game/shim/mu_ranked_reveal.c"
 static unsigned update_result_shown;
 void mu_ranked_update_result_shown() { ++update_result_shown; }
@@ -43,33 +46,45 @@ static MuYgRank standing(const char* label, int tier, int order) {
 }
 static void placements_with_art() {
     ranks.self=standing("Unplaced",0,0);ranks.self.placed=0;ranks.self.matches=3;
-    ranks.opponent=ranks.self;
+    DynamicModelDesc model{&icon};
+    scene.rank_icons=&model;
     mu_ranked_rank_enter();
-    set.cur_game=3;set.score[0]=set.score[1]=1;mu_ranked_rank_frame();
-    CHECK(panel.text->rows.size()==LINE_COUNT);
-    text_inside(panel.text); // every row, including opponent detail and set score
-    for(unsigned seat=0;seat<2;++seat) {
-        auto* b=panel.badges[seat];CHECK(b && b->text->render_callback==badge_draw);
-        CHECK(b->text->rows[b->subtext].value.empty()); // real art omits the label
-        CHECK(panel.text->rows[seat?OPP_LABEL:LOCAL_LABEL].value=="Placements 3 of 5");
-        CHECK(panel.text->rows[seat?OPP_DETAIL:LOCAL_DETAIL].value=="Rating 1534.7");
-        vertices.clear();b->text->render_callback(b->text->entity);
-        CHECK(vertices.empty()); // no placement ring: it read as a loading spinner (build 23)
-        badge_inside(b);
-    }
+    set.max_games=3;set.cur_game=3;set.score[0]=set.score[1]=1;mu_ranked_rank_frame();
+    CHECK(panel.text && panel.text->rows.size()==LINE_COUNT);
+    CHECK(panel.icon==&icon && icon.frame==0);
+    inside(icon.translate.x,icon.translate.y);
+    CHECK(panel.text->rows[RANK_NAME].value=="PENDING");
+    CHECK(panel.text->rows[RATING].value=="2 SETS REQUIRED");
+    CHECK(panel.text->rows[SET_SCORE].value=="Game 3 - 1:1");
+    text_inside(panel.text);
+    auto* b=mu_rank_badge_create(nullptr,-12,0,.5f,&ranks.self);
+    CHECK(b && b->text->render_callback==badge_draw);
+    mu_rank_badge_art_only(b);
+    badge_inside(b); CHECK(vertices.empty());
     ranks.self=standing("Gold II",3,11);refresh();
-    vertices.clear();panel.badges[0]->text->render_callback(panel.badges[0]->text->entity);
-    CHECK(vertices.size()==4); // a placed rank draws its tier art
-    CHECK(panel.text->rows[LOCAL_LABEL].value=="Gold II");
-    CHECK(panel.badges[0]->text->rows[panel.badges[0]->subtext].value.empty());
-    text_inside(panel.text);badge_inside(panel.badges[0]);badge_inside(panel.badges[1]);
-    ranks.self={};refresh();CHECK(panel.text->rows[LOCAL_LABEL].value.empty());
-    match.connection_state=MU_SLP_MM_IDLE;refresh();
-    CHECK(panel.text->rows[OPP_LABEL].value.empty());
+    mu_rank_badge_set(b,&ranks.self);badge_inside(b);
+    CHECK(vertices.size()==4 && b->text->rows[b->subtext].value.empty());
+    CHECK(panel.text->rows[RANK_NAME].value=="GOLD 2" && icon.frame==8);
+    CHECK(panel.text->rows[RATING].value=="1534.7");
+    set.score[0]=2;mu_ranked_rank_frame();CHECK(panel.text->rows[SET_SCORE].value=="Set won 2:1");
+    match.local_index=1;mu_ranked_rank_frame();CHECK(panel.text->rows[SET_SCORE].value=="Set lost 1:2");
+    match.local_index=0;
+    text_inside(panel.text);mu_rank_badge_free(b);
+    ranks.result.status=MU_YG_RESULT_RECORDED;
+    ranks.result.rank_before=ranks.self;ranks.result.rank_before.tier=2;
+    ranks.result.rank_after=ranks.self;
+    ranks.result.before=15100;ranks.result.after=ranks.self.rating;
+    refresh();CHECK(mu_ranked_rank_animating() && icon.frame==5);
+    for (int i=0;i<300;++i) mu_ranked_rank_frame();
+    CHECK(!mu_ranked_rank_animating() && icon.frame==8);
+    ranks={};set={};refresh();CHECK(panel.text->rows[RANK_NAME].value=="PENDING");
+    match.connection_state=MU_SLP_MM_IDLE;mu_ranked_rank_frame();
+    CHECK(panel.text->rows[SET_SCORE].value.empty());
+    fail_ranks=true;refresh();CHECK(panel.text->rows[RATING].value=="Failed to get rank");
+    fail_ranks=false;scene.rank_icons=nullptr;
     free_panel(nullptr);CHECK(!badges && text_count==0);
 }
-// All bounds below use the measured 20.5-unit glyph advance and a conservative
-// 24-unit line height. Include hidden labels so their whole animation fits.
+
 static void reveal_point(float x, float y) {
     inside(x,y);
     CHECK(x>=reveal.panel->pos_x-.001f && x<=reveal.panel->pos_x+REVEAL_W*.1f+.001f);
@@ -190,12 +205,11 @@ static void unavailable_text_retries() {
         mu_ranked_rank_frame(); CHECK(!panel.text && !badges && text_count==0);
     }
     fail_text=fail_storage=fail_entity=false;
-    mu_ranked_rank_frame(); CHECK(panel.text && panel.badges[0]);
-    mu_rank_badge_free(panel.badges[0]); panel.badges[0]=nullptr;
-    fail_storage=true; refresh(); CHECK(!panel.badges[0] && text_count==1);
+    mu_ranked_rank_frame(); CHECK(panel.text && panel.text->alloc_data && !panel.icon);
+    fail_storage=true; CHECK(!mu_rank_badge_create(nullptr,0,0,1,&rank) && text_count==1);
     fail_storage=false;
-    for(int frame=0;frame<15;++frame) mu_ranked_rank_frame();
-    CHECK(panel.badges[0] && panel.badges[0]->text->alloc_data);
+    auto* recovered=mu_rank_badge_create(nullptr,0,0,1,&rank);
+    CHECK(recovered && recovered->text->alloc_data); mu_rank_badge_free(recovered);
     free_panel(nullptr); CHECK(!badges && text_count==0);
     // The result reveal used the same static constructor and must also retry safely.
     fail_storage=true; CHECK(!reveal_text(175,298,.48f) && text_count==0);
@@ -204,34 +218,40 @@ static void unavailable_text_retries() {
 }
 
 static void update_after_reveal() {
-    ranks.result={};ranks.result.status=MU_YG_RESULT_UNRATED;
+    ranks={}; ranks.self=standing("Gold II",3,11);
     menu.mode=MU_SLP_MODE_RANKED;
+    update_result_shown=0;
+    ranks.result.status=MU_YG_RESULT_UNRATED;
     mu_ranked_reveal_enter();
-    CHECK(reveal.panel && update_result_shown==0);
-    for(unsigned f=1;f<REVEAL_GLOW_END;++f) {
-        mu_ranked_reveal_frame();
-        CHECK(update_result_shown==0);
+    CHECK(!reveal.panel && !reveal.old_badge && !reveal.new_badge);
+    mu_ranked_rank_enter();
+    CHECK(panel.text && !mu_ranked_rank_animating());
+    ranks.result.status=MU_YG_RESULT_RECORDED;
+    ranks.result.before=15347; ranks.result.after=15375;
+    ranks.result.rank_before=ranks.result.rank_after=ranks.self;
+    refresh();
+    const unsigned duration=panel.change_len+RANK_CHANGE_LEN+RATING_NOTIFICATION_LEN;
+    for(unsigned f=1;f<duration;++f) {
+        mu_ranked_rank_frame();mu_ranked_reveal_frame();
+        CHECK(!reveal.panel && update_result_shown==0 && mu_ranked_rank_animating());
     }
-    mu_ranked_reveal_frame(); CHECK(update_result_shown==1);
-    // Then the CSS gets its own rank panel and "Press START to search" back, and stays so.
-    for(unsigned f=REVEAL_GLOW_END+1;f<REVEAL_HOLD_END;++f) { mu_ranked_reveal_frame(); CHECK(reveal.panel); }
-    mu_ranked_reveal_frame(); CHECK(!reveal.panel && !reveal.old_badge && !reveal.new_badge);
-    for(int f=0;f<600;++f) mu_ranked_reveal_frame();
-    CHECK(!reveal.panel && reveal.model.active && text_count==0);
-    // Failed polls and their recovery never bring a finished result back over the CSS.
+    mu_ranked_rank_frame();
+    CHECK(!mu_ranked_rank_animating() && update_result_shown==1);
+    for(int f=0;f<600;++f) mu_ranked_rank_frame();
+    CHECK(panel.text && !mu_ranked_rank_animating() && update_result_shown==1);
     fail_ranks=true;
-    for(int f=0;f<30;++f) { mu_ranked_reveal_frame(); CHECK(!reveal.panel); }
-    CHECK(reveal.model.result.status==MU_YG_RESULT_UNRATED);
+    for(int f=0;f<30;++f) mu_ranked_rank_frame();
+    CHECK(panel.text->rows[RANK_NAME].value=="Error");
     fail_ranks=false;
-    for(int f=0;f<30;++f) { mu_ranked_reveal_frame(); CHECK(!reveal.panel); }
-    // A room still recording keeps its line up.
+    for(int f=0;f<30;++f) mu_ranked_rank_frame();
+    CHECK(!mu_ranked_rank_animating() && update_result_shown==1);
     ranks.result.status=MU_YG_RESULT_RECORDING;
-    for(int f=0;f<600;++f) mu_ranked_reveal_frame();
-    CHECK(reveal.panel && reveal.panel->rows[1].value=="Waiting for the room's result");
-    reveal_close();
+    for(int f=0;f<600;++f) { mu_ranked_rank_frame(); mu_ranked_reveal_frame(); }
+    CHECK(!reveal.panel && !mu_ranked_rank_animating() && update_result_shown==1);
+    free_panel(nullptr);
 }
 
-// The panel logs one plain line per rated result it shows: no names or ids, nothing in practice.
+// Keep the old formatter covered separately. The current scene suppresses the overlay.
 static void reveal_shown_log() {
     const auto bronze=standing("Bronze I",1,2);
     ranks.result={};ranks.result.status=MU_YG_RESULT_RECORDED;ranks.result.before=8720;ranks.result.after=8680;
@@ -239,7 +259,12 @@ static void reveal_shown_log() {
     menu.mode=MU_SLP_MODE_RANKED; os_reports.clear();
     mu_ranked_reveal_enter();
     for(int f=0;f<REVEAL_HOLD_END+600;++f) mu_ranked_reveal_frame();
-    CHECK(os_reports.size()==1 && os_reports[0]=="yougame: ranked reveal shown: Bronze I 872 -> Bronze I 868 (-4)\n");
+    CHECK(!reveal.panel && os_reports.empty());
+    MuReveal model{}; char message[160];
+    reveal_accept(&model,&ranks.result);
+    CHECK(reveal_shown_line(&model,message));
+    CHECK(!reveal_shown_line(&model,message));
+    CHECK(std::string(message)=="yougame: ranked reveal shown: Bronze I 872 -> Bronze I 868 (-4)\n");
 #if defined(YOUGAME_RANKED_BRANCH) && YOUGAME_RANKED_BRANCH
     practice_mode=true; os_reports.clear();
     mu_ranked_reveal_enter();

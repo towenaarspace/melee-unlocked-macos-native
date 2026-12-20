@@ -3,6 +3,7 @@
 #include "yougame_agent_static.h"
 #ifdef YOUGAME_AGENT_TEST_HOOK
 #include "yougame_agent_test.h"
+#include "agent_inactive_log.h"
 #include "yougame_transport.h"
 #include <cstdio>
 #include <cstdlib>
@@ -121,9 +122,9 @@ static void mapping(const char* scratch) {
   const auto loaded = load(true, directory.string().c_str(), Engine::Static);
   CHECK(loaded.arguments == s.arguments && loaded.environment == s.environment && loaded.log == s.log);
   CHECK(loaded.fight && loaded.static_online_test && loaded.pad_back_seconds == 30);
-  CHECK(load(false, directory.string().c_str(), Engine::Static).log.empty());
-  CHECK(load(true, nullptr, Engine::Static).log.empty());
-  CHECK(load(true, "", Engine::Static).log.empty());
+  CHECK(load(false, directory.string().c_str(), Engine::Static).log == inactive_log());
+  CHECK(load(true, nullptr, Engine::Static).log == inactive_log(true));
+  CHECK(load(true, "", Engine::Static).log == inactive_log(true));
   { std::ofstream file(directory / "agent-test.json"); file << R"({"online":"teams"})"; CHECK(file.good()); }
   const auto loaded_teams = load(true, directory.string().c_str(), Engine::Static);
   CHECK(loaded_teams.arguments.empty() && loaded_teams.environment.size() == 1);

@@ -32,7 +32,10 @@ static const MuRankedSetupChoice* stage_choice(const MuRankedSetupModel* m, MuRa
   choice={};choice.count=1;choice.stages[0]=step->type==MU_SETUP_STRIKE?31:3;
   return &choice;
 }
+static int friends_set;   // a Friends room's set (mu_lobby_set_games): 0 is Ranked
 extern "C" {
+int mu_lobby_set_games(void) {return friends_set;}
+void mu_ranked_setup_leave(void);
 void mu_online_abi_log(const char* line) {set_lines.emplace_back(line);}
 MuRankedSet* mu_ranked_set_mut() {return &state;}
 const MuRankedSet* mu_ranked_set() {return &state;}
@@ -42,7 +45,7 @@ int mu_slippi_load_match_state(MuMatchState* out) {if(out)*out=match;return fail
 void gm_801A4B60() {++exits;}
 void mu_slippi_cleanup_connections() {++cleanups;match.connection_state=MU_SLP_MM_IDLE;}
 void mu_slippi_set_selections(const MuSlippiSelections* s) {
-  CHECK(s->char_opt==2 && s->stage_opt==MU_SLP_STAGE_PICK && s->online_mode==MU_SLP_MODE_RANKED);
+  CHECK(s->char_opt==2 && s->stage_opt==MU_SLP_STAGE_PICK && s->online_mode==(friends_set?MU_SLP_MODE_DIRECT:MU_SLP_MODE_RANKED));
   selected=*s; ++merges;
 }
 int mu_slippi_cmd(unsigned cmd,const void* data,unsigned n,void* reply,unsigned capacity,unsigned* got) {
@@ -316,4 +319,17 @@ static void result_logging() {
     CHECK(mu_ranked_update_busy());mu_ranked_update_result_shown();CHECK(!mu_ranked_update_busy());
   }
 }
-int main() {normal();game_two_counterpick();disconnects();timers();tiebreak();desync_replay_hosts();cpu();update_lifecycle();result_logging();std::printf("Ranked setup adapter: %u checks passed\n",checks);}
+// A Friends room's set: the same screens and steps, but no ladder report and the room keeps its own link.
+static void friends_room() {
+  friends_set=5; reset(); mu_ranked_setup_begin();
+  CHECK(mu_ranked_setup_model()->status==MU_SETUP_ACTIVE);
+  for(unsigned cmd:commands) CHECK(cmd!=0xC4);
+  mu_ranked_setup_leave();
+  CHECK(mu_ranked_setup_model()->status==MU_SETUP_DISCONNECTED && exits==1 && cleanups==0 && c2_count==0);
+  mu_ranked_setup_leave(); CHECK(exits==1);
+  reset(); mu_ranked_setup_begin(); match.connection_state=MU_SLP_MM_IDLE; mu_ranked_setup_frame();
+  CHECK(mu_ranked_setup_model()->status==MU_SETUP_DISCONNECTED && exits==1 && cleanups==0 && c2_count==0);
+  friends_set=0; reset(); mu_ranked_setup_begin(); mu_ranked_setup_leave();   // Ranked cannot be left this way
+  CHECK(mu_ranked_setup_model()->status==MU_SETUP_ACTIVE && exits==0);
+}
+int main() {friends_room();normal();game_two_counterpick();disconnects();timers();tiebreak();desync_replay_hosts();cpu();update_lifecycle();result_logging();std::printf("Ranked setup adapter: %u checks passed\n",checks);}

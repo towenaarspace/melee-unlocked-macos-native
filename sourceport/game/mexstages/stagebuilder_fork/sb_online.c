@@ -20,8 +20,8 @@
  *     each player's own copy of the file, sb_dvd_override online) or the plain host stage.
  *
  * Who proposes: the player in slot 0 if it picked one, else the player in slot 1. A game that proposes nothing only
- * listens for a short while, so a match on Battlefield or Final Destination with nobody's custom stage (or against
- * a game without this fork) starts at most SB_ON_LISTEN_MS later. Any failure plays the plain host stage on both.
+ * listens for a short while, so a match on Battlefield or Final Destination against a game without this fork starts
+ * at most SB_ON_LISTEN_MS later; between two games that have it, the one proposing nothing says so and neither waits. Any failure plays the plain host stage on both.
  *
  * With more than one opponent (a YouGame Friends room of 3 to 6, Team Battle included: Slippi Direct for this game,
  * and only its host picks the stage) quick chat cannot tell who said what, so the games agree over their hosts'
@@ -656,10 +656,24 @@ static int sb_on_poll(void)
 
 static unsigned char sb_on_msg(unsigned k, unsigned data) { return sb_on_chat_ids[((k & 1u) << 3) | (data & 7u)]; }
 
+/* 1v1: the opponent's game said it proposes no custom stage for this match (SB_ON_K_PLAIN with key 0, over the hosts'
+ * channel). -1 while there is no such channel to it (an older game), and the quick chat listen runs its full time. */
+static int s_none_port = -1;
+static void sb_on_tally(uint64_t h, int port, int* answered, int* have, int* missing, int* decision);
+static int sb_on_peer_none(void)
+{
+    int answered, have, missing, decision;
+    if (s_none_port < 0) {
+        return 0;
+    }
+    sb_on_tally(0, s_none_port, &answered, &have, &missing, &decision);
+    return decision == 2;
+}
+
 static void sb_on_flush(uint32_t ms)
 {
     const uint32_t t = sb_on_now_ms();
-    while (sb_on_now_ms() - t < ms) {
+    while (sb_on_now_ms() - t < ms && !sb_on_peer_none()) {
         sb_on_wait_ms(5);
         (void) sb_on_poll();
     }
@@ -708,6 +722,9 @@ static int sb_on_phase(unsigned char* out, unsigned char* in, int n, uint32_t fi
             if (s_x.initiator && sb_on_now_ms() - sent >= SB_ON_RESEND_MS) {
                 sb_on_send(sb_on_msg(k, out[i]));
                 sent = sb_on_now_ms();
+            }
+            if (!s_x.initiator && k == 0 && !s_x.have_reply && sb_on_peer_none()) {
+                return 0; /* nothing will be proposed */
             }
             if (sb_on_now_ms() - start >= limit) {
                 OSReport("sb_online: no answer to message %u\n", k);
@@ -1126,6 +1143,12 @@ void sb_online_scene_enter(void)
         }
         return;
     }
+    /* A Battlefield or Final Destination match with nobody's custom stage stood on a black screen for the whole listen,
+     * 2.1 s (owner 12-19). Each game now says so at once when it proposes nothing, and the listen ends on it. */
+    s_none_port = s_host_transfer && games == 1 && takers == 1 ? remote : -1;
+    if (s_none_port >= 0 && mine == 0) {
+        sb_on_say(SB_ON_K_PLAIN, 0);
+    }
     s_x.k = 0;
     s_x.have_reply = 0;
     sb_on_flush(SB_ON_FLUSH_MS);
@@ -1309,6 +1332,9 @@ int sb_online_splash(void)
     int takers = 0, my_port = 0;
     const int games = sb_on_peers(&takers, &my_port);
     if (s_match_kind != 2 || games < 1) {
+        /* Not a Doubles match: this splash agreed nothing, so its end must not reset what the opponent's game already
+         * said about the match (sb_online_scene_exit): a guest lost "no custom stage" that way and waited 2.1 s. */
+        s_host_transfer = 0;
         return 0;
     }
     s_downloads_off = 0;

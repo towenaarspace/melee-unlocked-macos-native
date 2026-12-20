@@ -8,6 +8,7 @@
 #include <vector>
 #ifdef YOUGAME_AGENT_TEST_HOOK
 #include "yougame_agent_test.h"
+#include "agent_inactive_log.h"
 
 static unsigned checks = 0;
 #define CHECK(x) do { ++checks; if (!(x)) { std::fprintf(stderr, "line %d: %s\n", __LINE__, #x); std::exit(1); } } while (0)
@@ -69,7 +70,7 @@ static void parsing(const std::filesystem::path& directory) {
     CHECK(settings.key_script.size() == 3);
     CHECK(settings.log == "agent-test.json applied default keys: keys, mute");
     const auto standalone = load(false, directory.u8string().c_str(), engine);
-    CHECK(standalone.key_script.empty() && standalone.log.empty());
+    CHECK(standalone.key_script.empty() && standalone.log == inactive_log());
   }
 }
 

@@ -12,6 +12,7 @@
 #ifdef __APPLE__
 #include <CommonCrypto/CommonDigest.h>
 #include <mach/mach.h>
+#include <mach/mach_vm.h>
 #include <mach-o/dyld.h>
 #include <crt_externs.h>
 #include <sys/sysctl.h>
@@ -475,6 +476,25 @@ LPVOID VirtualAlloc(LPVOID address, SIZE_T size, DWORD type, DWORD protect) {
     return mprotect(address, size, prot) == 0 ? address : nullptr;
   }
   int flags = MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE;
+#if defined(__APPLE__) && defined(__aarch64__)
+  // Apple silicon ignores mmap hints this high (the console's ranges sit at 1<<40, guest_high.h).
+  // A fixed mach_vm_allocate fails instead of replacing a live mapping, as the hint did on x86-64.
+  if (address) {
+    mach_vm_address_t at = (mach_vm_address_t)(uintptr_t)address;
+    if (mach_vm_allocate(mach_task_self(), &at, size, VM_FLAGS_FIXED) != KERN_SUCCESS) {
+      errno = ENOMEM;
+      fail_errno();
+      return nullptr;
+    }
+    if (prot != (PROT_READ | PROT_WRITE) && mprotect(address, size, prot) != 0) {
+      fail_errno();
+      mach_vm_deallocate(mach_task_self(), at, size);
+      return nullptr;
+    }
+    { std::lock_guard<std::mutex> lock(allocation_mutex()); allocations()[address] = size; }
+    return address;
+  }
+#endif
 #ifdef __APPLE__
   // A checked hint never overwrites a live mapping.
   void* p = mmap(address, size, prot, flags, -1, 0);
@@ -836,7 +856,7 @@ HINSTANCE ShellExecuteA(HWND, LPCSTR, LPCSTR file, LPCSTR params, LPCSTR, int) {
     std::fprintf(stderr, "test: not opening %s in the browser\n", target.c_str());   // test runs never open a browser
   } else {
 #ifdef __APPLE__
-    spawn_detached({"/usr/bin/open", target});   // links and folders in the Mac's default browser and Finder
+    spawn_detached({"/usr/bin/open", target});   // the Mac's own handler for links, files and folders
 #else
     spawn_detached({"xdg-open", target});
 #endif

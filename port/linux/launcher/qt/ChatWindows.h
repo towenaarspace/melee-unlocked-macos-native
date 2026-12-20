@@ -6,6 +6,8 @@
 #include "launcher_core.h"
 
 #include <QObject>
+#include <QPointF>
+#include <QRect>
 #include <QString>
 
 #include <map>
@@ -36,6 +38,13 @@ class ChatWindows : public QObject {
     QString shown;   // the HTML last set, so it is set again only when it changes
   };
   Box& box_for(const core::yglobby::DmChat& chat);
+  void update_swift(const std::vector<core::yglobby::DmChat>& chats, int right, int bottom, bool shown);
+  void place_swift(const std::string& user);
   QWidget* host_;
   std::map<std::string, Box> boxes_;
+  // The Mac app (SwiftChat.h): each conversation is the SwiftUI window or tab; a dragged window keeps its offset
+  // from its place along the bottom while the launcher runs (Windows: g_dm_off).
+  struct SwiftBox { QWidget* view = nullptr; QRect base; bool open = false; };
+  std::map<std::string, SwiftBox> swift_;
+  std::map<std::string, QPointF> offsets_;
 };

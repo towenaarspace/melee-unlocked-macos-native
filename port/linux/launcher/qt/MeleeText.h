@@ -15,6 +15,13 @@ namespace melee_text {
 void refresh();   // the disc may have changed: read the art again on next use
 // The width mt() would draw `s` at size n.
 double width(const QString& s, double n);
+#ifdef __APPLE__
+// Names can coincide with a translated control caption. Keep their text and
+// measured width independent of the chosen launcher language.
+double literal_width(const QString& s, double n);
+void draw_literal(QPainter& p, const QString& s, double x, double y, double n, const QColor& c,
+                  double maxw = 0, double skew = 0, Qt::Alignment align = Qt::AlignLeft);
+#endif
 // mt(): text from (x, y) at size n. With maxw, it shrinks (to 60%) before it is cut with "...", and aligns inside
 // maxw. skew: degrees of slant (page titles use 12).
 void draw(QPainter& p, const QString& s, double x, double y, double n, const QColor& c, double maxw = 0, double skew = 0,

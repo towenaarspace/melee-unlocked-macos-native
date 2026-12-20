@@ -9,11 +9,13 @@
 #include <melee/gm/gm_1A36.h>
 #include <melee/gm/gmscene.h>
 #include <melee/lb/lbaudio_ax.h>
+#include <sysdolphin/baselib/controller.h>
 
 static MuRankedSetupView view;
 static MuRankedWidgets* widgets;
 static unsigned previous_status, panic_step;
-static unsigned disconnect_frames, holding_disconnect;
+static unsigned disconnect_frames, holding_disconnect, leave_frames, friends_gone_frames;
+int mu_lobby_set_games(void);
 static MuYgRanks cached_ranks;
 static int cached_ranks_ok;
 static unsigned cached_ranks_frames;
@@ -78,6 +80,7 @@ static void rui_publish_ranked_setup(const MuRankedSetupModel* model, const MuRa
 static void disconnect_display(const MuRankedSetupModel* model, unsigned down)
 {
     if (model->status != MU_SETUP_DISCONNECTED) return;
+    if (mu_lobby_set_games() && leave_frames >= 90) return;   /* a Friends set this player left: straight back to the room */
     /* A1 has already sent the abnormal completion and closed the connection.
      * Defer only its queued UI-scene exit, so the error remains readable. This
      * is the scene-loop flag (gm_801A4B60), never match/simulation state. */
@@ -86,6 +89,7 @@ static void disconnect_display(const MuRankedSetupModel* model, unsigned down)
         mu_gm_engine_state()->unk_C=0;
         holding_disconnect=1;
     }
+    if (mu_lobby_set_games() && ++friends_gone_frames > 45) down=MU_SETUP_A;   /* the room is still there: back after a moment */
     if (!mu_ranked_disconnect_wait(&disconnect_frames,down)) gm_801A4B60();
 }
 
@@ -95,7 +99,7 @@ void mu_ranked_setup_load(void* data)
     (void)data;
     memset(&view, 0, sizeof view);
     previous_status = MU_SETUP_ACTIVE; panic_step = 255;
-    disconnect_frames=holding_disconnect=0;
+    disconnect_frames=holding_disconnect=leave_frames=friends_gone_frames=0;
     mu_ranked_setup_begin();
     model = mu_ranked_setup_model();
     /* minor_load:22-33: a tiebreak goes straight through A1's handshake. */
@@ -118,6 +122,10 @@ void mu_ranked_setup_think(void)
     unsigned down, repeat;
     int port = gm_801677F0();
     mu_ranked_view_sync(&view, model);
+    /* A Friends set can be left from here as a match can: B held for a second and a half (its tap still goes back). */
+    if (model->status == MU_SETUP_ACTIVE)
+        leave_frames = mu_lobby_set_games() && (gm_GetButtonsPressed((u8)port) & HSD_PAD_B) ? leave_frames + 1 : 0;
+    if (leave_frames == 90) { lbAudioAx_80024030(2); mu_ranked_setup_leave(); }
     down = mu_ranked_pad_buttons(gm_GetButtonsTriggered(port));
     repeat = mu_ranked_pad_buttons(gm_801A36C0(port));
     if (mu_ranked_view_input(&view, model, down, repeat)) {
@@ -125,6 +133,18 @@ void mu_ranked_setup_think(void)
     } else if (down || repeat) {
         step = mu_ranked_setup_current(model);
         if (step && step->player == model->local_player) lbAudioAx_80024030(2);
+    }
+    {
+        /* Tests only (MELEE_TEST_SET_AUTO=<tens of frames, 1-99>): this player's turns are taken after that long, as a timeout
+         * takes them. */
+        extern const char* mu_test_getenv(const char* name);
+        const char* after = mu_test_getenv("MELEE_TEST_SET_AUTO");
+        step = mu_ranked_setup_current(model);
+        if (after != NULL && step && step->player == model->local_player) {
+            unsigned n = 0;
+            for (; *after >= '0' && *after <= '9' && n < 100; ++after) n = n * 10 + (unsigned) (*after - '0');
+            if (n && model->frames == n * 10) mu_ranked_setup_submit(NULL, 1);
+        }
     }
     /* Publish half-filled strikes and dialog costumes BEFORE a timeout tick. */
     if (view.step == model->step && model->status == MU_SETUP_ACTIVE)

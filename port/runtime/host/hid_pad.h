@@ -123,6 +123,13 @@ inline int8_t frame1_stick_encoding(unsigned long rest, int bits) {
 // A stick axis as the pad's signed value; flip for Y, which the firmware sends down-positive.
 inline int8_t frame1_stick(unsigned long raw, int bits, int8_t encoding, bool flip = false) {
   int v = frame1_field(raw, bits, encoding);
+  // Rounded, not floored: builds send the byte times 256 plus 127, times 256, or times 257 (a player's triggers
+  // rest at 7967 = 31 * 257, 12-19). Floored, the last read every negative value one step too far.
+  if (encoding == kFrame1Twos && bits > 8) {
+    const int b = bits > 16 ? 16 : bits;
+    const long u = (long)(raw & ((1ul << b) - 1)), s = u >= (1l << (b - 1)) ? u - (1l << b) : u;
+    v = (int)((s + (1l << (b - 9))) >> (b - 8));
+  }
   // Only the 16-bit firmware negates Y. An 8-bit build (0..255, resting at 128) sends the GameCube byte as it is,
   // up high: flipped as well, up and down were swapped on both sticks (11-29 report, a Frame1 over USB).
   // Offset binary sends Y as 255 - y, so turning it round is -v - 1; negating read a full up as 81 (the emulated
@@ -139,6 +146,21 @@ inline uint8_t frame1_trigger(unsigned long raw, int bits, int8_t encoding) {
 }
 inline int8_t frame1_trigger_encoding(unsigned long rest, int bits) {
   return frame1_trigger(rest, bits, kFrame1Twos) <= frame1_trigger(rest, bits, kFrame1Offset) ? kFrame1Twos : kFrame1Offset;
+}
+// Which slider belongs to which shoulder button, from a report where one of L and R (buttons 15 and 14) is fully
+// pressed: 0 the first slider is L, 1 the first is R, -1 this report does not say. Windows numbers two fields of the
+// same usage last first, so a Frame1's L button moved the R trigger and R the L one (player log 12-12).
+inline int frame1_slider_order(uint32_t buttons, uint8_t first, uint8_t second) {
+  const bool l = (buttons & (1u << 14)) != 0, r = (buttons & (1u << 13)) != 0;
+  if (l == r) return -1;
+  const bool first_full = first >= 230 && second < 128, second_full = second >= 230 && first < 128;
+  if (first_full == second_full) return -1;
+  return first_full == l ? 0 : 1;
+}
+// A Frame1 trigger as the game should get it: its rest (about 31) taken off, as a console does, a full press kept full.
+inline uint8_t frame1_trigger_game(uint8_t value, uint8_t* origin) {
+  const uint8_t v = hid_trigger_from_origin(value, origin);
+  return value >= 250 ? 255 : v;
 }
 // Whether the device in a slot is read as a Frame1 in DInput mode.
 bool hidpad_frame1_dinput(int slot);

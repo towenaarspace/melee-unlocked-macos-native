@@ -96,7 +96,8 @@ void paint_sidebar(Paint& c, const State& s, double sw, bool compact, const QIma
     const double top = 302.5 + beta_h, bottom = my - 10, bw = 175 + o, bh = bottom - 14 - top;
     if (bh >= 56) {
       const double native = art.devicePixelRatio();
-      const double k = std::min({bw / (art.width() / native), bh / (art.height() / native), 1.0});
+      // owner 12-18 ("make Bailey smaller"): at most 150 tall and 130 wide, still never past her own pixels
+      const double k = std::min({std::min(bw, 130.0) / (art.width() / native), std::min(bh, 150.0) / (art.height() / native), 1.0});
       const double dw = art.width() / native * k, dh = art.height() / native * k;
       const QRectF dst(12 + (191 + o) / 2 - dw / 2, bottom - 14 - dh, dw, dh);
       p.save();
@@ -118,8 +119,13 @@ void paint_sidebar(Paint& c, const State& s, double sw, bool compact, const QIma
       initial_avatar(p, s.me.name.isEmpty() ? s.me.code : s.me.name, 22, my + 10.2, 30);
     }
     const double ny = s.me.code.isEmpty() ? my + (50.5 - 15.6) / 2 : my + 10.9;
+#ifdef __APPLE__
+    melee_text::draw_literal(p, s.me.name.isEmpty() ? s.me.code : s.me.name, 61, ny, 20, Qt::white, 96 + o);
+    if (!s.me.code.isEmpty()) melee_text::draw_literal(p, s.me.code, 61, my + 27, 18, P.dim, 96 + o);
+#else
     melee_text::draw(p, s.me.name.isEmpty() ? s.me.code : s.me.name, 61, ny, 20, Qt::white, 96 + o);
     if (!s.me.code.isEmpty()) tx(p, s.me.code, 61, my + 26.5, font(Face::F12), P.dim, 96 + o);
+#endif
   } else {
     icon(p, I_PEOPLE, 22, my + 12, 26, P.dim);
     if (s.me.busy && !s.me.message.isEmpty()) {   // the code to type at yougame.co/link, or "Getting a code..."
@@ -128,7 +134,11 @@ void paint_sidebar(Paint& c, const State& s, double sw, bool compact, const QIma
     } else {
       melee_text::draw(p, QStringLiteral("Sign in"), 61, my + 10.9, 19, Qt::white, 120 + o);
       if (!s.me.message.isEmpty()) tx(p, s.me.message, 61, my + 26.5, font(Face::F12), kAmber, 130 + o);
+#ifdef __APPLE__
+      else melee_text::draw(p, QStringLiteral("with a YouGame code"), 61, my + 27, 18, P.dim, 130 + o);
+#else
       else tx(p, QStringLiteral("with a YouGame code"), 61, my + 26.5, font(Face::F12), P.dim, 130 + o);
+#endif
     }
     c.hit(QRectF(12, my, 191 + o, 50.5), A_SIGN_IN);
   }

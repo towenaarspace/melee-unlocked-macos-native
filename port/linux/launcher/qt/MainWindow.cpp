@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #include "MainWindow.h"
+#include "SwiftChat.h"
 #include "ChatWindows.h"
 #include "ColorWheel.h"
 #include "EggOverlay.h"
@@ -38,11 +39,50 @@
 #include <QStackedWidget>
 #include <QTimer>
 #include <QUrl>
+#include <QCoreApplication>
+#ifdef __APPLE__
+#include <QClipboard>
+#include <QDialog>
+#include <QDialogButtonBox>
+#include <QShortcut>
+#include <QVBoxLayout>
+#endif
+#include <unistd.h>
 
 using theme::L10;
 using theme::L10a;
 
 namespace {
+#ifdef __APPLE__
+bool ready_to_play(QWidget* parent) {
+  if (core::game::playing()) return false;
+  std::string why;
+  if (!core::settings::verify_iso(core::settings::iso(), &why)) dialogs::browse(parent);
+  return core::settings::verify_iso(core::settings::iso(), &why);
+}
+
+void mac_settings(QWidget* parent, SkinCanvas* canvas) {
+  if (!swift_chat::available()) { core::game::open_settings(); return; }
+  const auto color = core::look::skin_color();
+  QDialog dialog(parent);
+  dialog.setWindowTitle(L10(QStringLiteral("Settings")));
+  auto* stack = new QVBoxLayout(&dialog);
+  auto* pane = swift_chat::settings(&dialog);
+  pane->setMinimumSize(720, 562);
+  stack->addWidget(pane);
+  auto* close = new QDialogButtonBox(QDialogButtonBox::Close, &dialog);
+  QObject::connect(close, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
+  stack->addWidget(close);
+  dialog.resize(860, 660);
+  dialog.exec();
+  if (core::look::skin_color() != color) {
+    theme::set_skin_color(QRgb(core::look::skin_color()));
+    theme::apply_app_style();
+    canvas->restyle();
+    for (QWidget* widget : parent->findChildren<QWidget*>()) widget->update();
+  }
+}
+#endif
 constexpr int kTickBusyMs = 100;   // game running, scan, download, live watch (00-architecture.md rule 3)
 constexpr int kTickIdleMs = 500;
 
@@ -85,6 +125,7 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent) {
   canvas_ = new SkinCanvas(this);
   chats_ = new ChatWindows(canvas_);
   canvas_->set_on_chat([](const QString& text) { core::yglobby::public_chat_send(text.toStdString()); });
+  swift_chat::on_toast([this](const std::string& text) { toast(QString::fromStdString(text)); });
   game_ = new pages::GamePage;
   // Tests only (MELEE_LAUNCHER_TEST=1 and MELEE_LAUNCHER_TEST_PLAY=1): Play is pressed once; a dialog it opens is named on
   // stderr and closed, then the launcher quits (Play with no disc chosen must open the disc picker).
@@ -113,6 +154,10 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent) {
   canvas_->pages()->addWidget(scrolled(build_));
   canvas_->set_on_act([this](int a, int arg) { act(a, arg); });
   setCentralWidget(canvas_);
+#ifdef __APPLE__
+  auto* preferences = new QShortcut(QKeySequence(QKeySequence::Preferences), this);
+  connect(preferences, &QShortcut::activated, this, [this] { act(skin::A_TOOL, 0); });
+#endif
 
   // Core polling plus wake-up (00-architecture.md rule 3). The wake callback runs on a worker thread: it only
   // queues a call onto this window's thread, and does nothing once the window is gone.
@@ -155,12 +200,26 @@ void MainWindow::refresh_state(bool status) {
   const bool view = (s.nav == 0 || s.nav == 1) && isVisible() && !isMinimized();
   if (view != lobby_view_) { lobby_view_ = view; core::yglobby::set_view(view); }
   s.lobby = core::yglobby::current();
+#ifdef __APPLE__
+  if (s.nav == 1) canvas_->filter_matches(s.lobby);
+#endif
   s.elo = core::yglobby::elo();
   if (s.beta) {
     s.party = core::yglobby::party();
     s.chat = core::yglobby::public_chat();
+    // The Mac app: the SwiftUI chat (SwiftChat.h); the chats as tabs in the rail (dmstyle=1, Windows' Look menu "Chat
+    // tabs in the rail") or as windows docked along the bottom (the default).
+    s.chat_embedded = swift_chat::available();
+    const bool rail_tabs = swift_chat::available() && core::settings::ini_value("dmstyle") == "1";
+    s.rail_chat_h = rail_tabs ? 260 : 0;
     const double f = std::min({1.0, canvas_->width() / 1264.0, canvas_->height() / 560.0});
-    chats_->update(core::yglobby::dm_chats(), int(964 * f), canvas_->height() - int(50 * f), s.nav <= 1);
+    chats_->update(core::yglobby::dm_chats(), int(964 * f), canvas_->height() - int(50 * f), s.nav <= 1 && !rail_tabs);
+    swift_chat::refresh();
+  } else {
+    chats_->update({}, 0, 0, false);   // the first lobby has no chat windows
+#ifdef __APPLE__
+    swift_chat::refresh();   // Settings stays current if play starts or ends.
+#endif
   }
   if (const std::string said = core::yglobby::take_feedback(); !said.empty()) toast(QString::fromStdString(said));
   s.toast = QDateTime::currentMSecsSinceEpoch() < toast_until_ ? toast_ : QString();
@@ -210,6 +269,10 @@ void MainWindow::refresh_pages() {
                   : row.tone == core::Tone::Ok ? QColor(0x5A, 0xC8, 0x8A) : theme::pal().dim;
   g.update_label = QString::fromStdString(row.button);
   g.update_enabled = row.button_enabled;
+#ifdef __APPLE__
+  g.update_enabled = g.update_enabled && !core::game::playing();
+  g.auto_update = core::versions::auto_update();
+#endif
   const auto slippi = core::slippi::account();
   g.slippi_ok = slippi.ok;
   g.slippi_line = QString::fromStdString(slippi.message);
@@ -245,14 +308,21 @@ void MainWindow::page_act(int a, int arg) {
       break;
     }
     case pages::G_PLAY:
+#ifdef __APPLE__
+      if (!ready_to_play(this)) break;
+#else
       // Play with no disc chosen yet opens the disc picker (12-14: a new player pressed Play 7 times and only the
       // status line said "Choose your Melee NTSC 1.02 disc image first.").
       if (core::settings::iso().empty()) { dialogs::browse(this); if (core::settings::iso().empty()) break; }
+#endif
       core::game::play();
       if (core::game::playing()) showMinimized();   // as Windows does; the window comes back when the game ends
       break;
     case pages::G_WHATS_NEW: dialogs::whats_new(this); break;
     case pages::G_UPDATE: core::updates::press(); break;
+#ifdef __APPLE__
+    case pages::G_AUTO_UPDATE: core::versions::set_auto_update(!core::versions::auto_update()); break;
+#endif
     case pages::G_GET_SLIPPI: QDesktopServices::openUrl(QUrl(QStringLiteral("https://slippi.gg/downloads"))); break;
     case pages::G_YG_CONNECT: dialogs::yougame_connect(this); break;
     case pages::G_YG_OPEN: QDesktopServices::openUrl(QUrl(QString::fromStdString(core::yougame::game_page()))); break;
@@ -307,7 +377,11 @@ void MainWindow::act(int a, int arg) {
       core::yougame::connect_code();
       break;
     case skin::A_TOOL:
+#ifdef __APPLE__
+      if (arg == 0) mac_settings(this, canvas_);
+#else
       if (arg == 0) core::game::open_settings();
+#endif
       else if (arg == 2) dialogs::send_logs(this);
       else if (arg == 3) QDesktopServices::openUrl(QUrl(QStringLiteral("https://discord.gg/nw9h5uj4K9")));
       else if (arg == 1) look_menu();
@@ -331,9 +405,13 @@ void MainWindow::act(int a, int arg) {
       canvas_->set_state(s);
       break;
     case skin::A_PLAY_OFFLINE:
+#ifdef __APPLE__
+      if (!ready_to_play(this)) break;
+#else
       // Play with no disc chosen yet opens the disc picker (12-14: a new player pressed Play 7 times and only the
       // status line said "Choose your Melee NTSC 1.02 disc image first.").
       if (core::settings::iso().empty()) { dialogs::browse(this); if (core::settings::iso().empty()) break; }
+#endif
       core::game::play();
       break;
     case skin::A_QUEUE:
@@ -342,8 +420,12 @@ void MainWindow::act(int a, int arg) {
       toast(L10(QStringLiteral("Starting the game...")));
       break;
     case skin::A_CREATE:
+#ifdef __APPLE__
+      dialogs::create_room(this);
+#else
       if (s.beta) dialogs::create_room(this);   // the Beta: the room's settings first
       else core::yglobby::create_room(true);
+#endif
       break;
     case skin::A_PARTY_INVITE: party_invite_menu(); break;
     case skin::A_LEAVE_ROOM: core::yglobby::party_leave(); break;
@@ -354,7 +436,11 @@ void MainWindow::act(int a, int arg) {
       break;
     }
     case skin::A_ROOM:
+#ifdef __APPLE__
+      if (arg >= 0 && arg < int(s.lobby.rooms.size())) core::yglobby::join_room(s.lobby.rooms[size_t(arg)]);
+#else
       if (arg >= 0 && arg < int(s.lobby.rooms.size())) core::yglobby::join_text(s.lobby.rooms[size_t(arg)].code);
+#endif
       break;
     case skin::A_WATCH_LIVE:
       if (arg >= 0 && arg < int(s.lobby.live.size())) toast(QString::fromStdString(core::yglobby::watch(s.lobby.live[size_t(arg)].code)));
@@ -461,7 +547,7 @@ void MainWindow::player_menu(int index) {
   if (!picked) return;
   if (picked == invite) core::yglobby::party_invite(pl);
   else if (picked == join) core::yglobby::party_join(pl);
-  else if (picked == message) core::yglobby::dm_open(pl);
+  else if (picked == message) { core::yglobby::dm_open(pl); swift_chat::open_channel(pl.code); }
   else if (picked == watch) toast(QString::fromStdString(core::yglobby::watch(pl.watch_room)));
   else if (picked == challenge) core::yglobby::challenge(pl.code);
   else if (picked == profile) QDesktopServices::openUrl(QUrl(QStringLiteral("https://yougame.co/u/") + QString::fromStdString(pl.code)));
@@ -554,12 +640,64 @@ void MainWindow::look_menu() {
     a->setChecked(brawl);
     a->setEnabled(brawl);
   }
+#ifdef __APPLE__
+  // Both native layouts live in the launcher beside this Qt executable.
+  menu.addSeparator();
+  header(L10(QStringLiteral("Style")));
+  QAction* mac_style = menu.addAction(L10(QStringLiteral("Mac style")));
+  QAction* brawl_style = menu.addAction(L10(QStringLiteral("Brawl Online style")));
+  QAction* windows_style = menu.addAction(L10(QStringLiteral("Windows style (Brawl Online)")));
+  windows_style->setCheckable(true); windows_style->setChecked(true); windows_style->setEnabled(false);
+  if (!core::yglobby::room_share_code().empty()) {
+    menu.addSeparator();
+    menu.addAction(L10(QStringLiteral("Copy code")), this, [this] {
+      const auto code = core::yglobby::room_share_code();
+      if (code.empty()) { toast(L10(QStringLiteral("Your room has no code yet."))); return; }
+      QApplication::clipboard()->setText(QString::fromStdString(code));
+      toast(L10(QStringLiteral("Room code copied.")));
+    });
+  }
+#endif
+  // Windows' Look menu "Chats" (owner 12-05), with the Beta lobby's chat: windows docked along the bottom, or tabs in
+  // the rail; the lines' times.
+  QAction* chat_windows = nullptr; QAction* chat_tabs = nullptr; QAction* chat_times = nullptr;
+  if (swift_chat::available() && canvas_->state().beta) {
+    menu.addSeparator();
+    header(L10(QStringLiteral("Chats")));
+    const bool tabs = core::settings::ini_value("dmstyle") == "1";
+    chat_windows = menu.addAction(L10(QStringLiteral("Chat windows (Messenger)")));
+    chat_windows->setCheckable(true); chat_windows->setChecked(!tabs);
+    chat_tabs = menu.addAction(L10(QStringLiteral("Chat tabs in the rail")));
+    chat_tabs->setCheckable(true); chat_tabs->setChecked(tabs);
+    chat_times = menu.addAction(L10(QStringLiteral("Show chat timestamps")));
+    chat_times->setCheckable(true); chat_times->setChecked(core::settings::ini_value("chattimes") != "0");
+  }
   menu.addSeparator();
   QAction* color = menu.addAction(L10(QStringLiteral("Launcher color")));
   QMenu* langs = menu.addMenu(L10(QStringLiteral("Language")));
   add_languages(langs);
   const QPoint at = QCursor::pos();
   QAction* picked = menu.exec(at - QPoint(0, menu.sizeHint().height() + 14));
+#ifdef __APPLE__
+  if (picked == mac_style || picked == brawl_style) {
+    core::settings::set_ini_value("macstyle", picked == brawl_style ? "2" : "1");
+    const QByteArray mac = (QCoreApplication::applicationDirPath() + QStringLiteral("/MeleeUnlockedLauncher")).toUtf8();
+    char* args[] = {const_cast<char*>(mac.constData()), const_cast<char*>(picked == brawl_style ? "--brawl-native" : "--mac-style"), nullptr};
+    core::shutdown();
+    execv(mac.constData(), args);
+    return;
+  }
+#endif
+  if (picked && (picked == chat_windows || picked == chat_tabs)) {
+    core::settings::set_ini_value("dmstyle", picked == chat_tabs ? "1" : "");
+    refresh_state(false);
+    return;
+  }
+  if (picked && picked == chat_times) {
+    core::settings::set_ini_value("chattimes", core::settings::ini_value("chattimes") != "0" ? "0" : "");
+    swift_chat::refresh();
+    return;
+  }
   if (picked != color) return;
   QRgb last = QRgb(core::look::skin_color());
   auto recolor = [this, &last](QRgb c) {

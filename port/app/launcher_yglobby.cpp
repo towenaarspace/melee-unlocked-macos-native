@@ -35,6 +35,9 @@
 #include <chrono>
 #include <mutex>
 #include <thread>
+#ifdef __APPLE__
+#include "../mac/sign_out.h"
+#endif
 #include <nlohmann/json.hpp>
 #pragma comment(lib, "winhttp.lib")
 #pragma comment(lib, "crypt32.lib")
@@ -1065,8 +1068,14 @@ void parse_live(const json& live, Data& d) {
 // Your ratings as this launcher saw them (rank-history.txt beside it, one number a line, the last 40 kept): the
 // card's line. YouGame gives the rating now, not its history.
 std::wstring history_path() {
+#ifdef __APPLE__
+  const char* home = std::getenv("HOME");
+  if (!home || !*home) return {};
+  return wide(std::string(home) + "/Library/Application Support/Melee Unlocked/rank-history.txt");
+#else
   wchar_t exe[MAX_PATH] = {}; GetModuleFileNameW(nullptr, exe, MAX_PATH);
   std::wstring p = exe; const size_t slash = p.find_last_of(L"\\/"); return (slash == std::wstring::npos ? L"." : p.substr(0, slash)) + L"\\rank-history.txt";
+#endif
 }
 std::vector<int> rating_history() {
   std::vector<int> v; FILE* f = _wfopen(history_path().c_str(), L"r"); if (!f) return v;
@@ -3423,9 +3432,29 @@ void start_code_sign_in() {
   std::thread([attempt] { device::run(attempt); }).detach();
 }
 void open_code_link() { device::open_link(); }
+#ifdef __APPLE__
+// A player token can read friends and send DMs while the service requires
+// approval on the website for a friend request. Keep the target with its reply.
+static std::mutex friend_prompt_mutex;
+static std::string friend_prompt;
+std::string take_friend_prompt() {
+  std::lock_guard<std::mutex> lock(friend_prompt_mutex);
+  std::string user;
+  user.swap(friend_prompt);
+  return user;
+}
+#endif
 void friend_action(const std::string& username, bool accept, std::function<void(const std::wstring&)> done) {
   std::thread([username, accept, done] {
     const auto finish = [&](int status, const std::string& body) {
+#ifdef __APPLE__
+      if (status == 403 && !username.empty() && username != "." && username != ".." &&
+          username.find_first_not_of("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-_.") == std::string::npos) {
+        std::lock_guard<std::mutex> lock(friend_prompt_mutex);
+        friend_prompt = username;
+        return;
+      }
+#endif
       const auto result = friend_reply::interpret(status, body, accept);
       if (result.ok) g_reopened.store(true);
       done(wide(result.message));
@@ -3469,7 +3498,16 @@ void sign_out_code() {
   ++device::g_attempt;
   std::string refresh; { std::lock_guard<std::mutex> lock(device::g_mx); refresh = device::g_refresh; device::g_refresh.clear(); device::g_access.clear(); device::g_state = CodeSignIn::kOff; }
   device::store(std::string());
-  if (!refresh.empty()) std::thread([refresh] { const std::string id = device::client_id(); if (!id.empty()) device::post(L"/oauth/revoke", "token=" + device::form_part(refresh) + "&client_id=" + device::form_part(id), nullptr); }).detach();
+  if (refresh.empty()) return;
+  auto revoke = [refresh] {
+    const std::string id = device::client_id();
+    if (!id.empty()) device::post(L"/oauth/revoke", "token=" + device::form_part(refresh) + "&client_id=" + device::form_part(id), nullptr);
+  };
+#ifdef __APPLE__
+  mac_sign_out::submit(std::move(revoke));
+#else
+  std::thread(std::move(revoke)).detach();
+#endif
 }
 bool me_pending() { return !g_preview && !data().me_known && launcher::yougame::app::running(launcher::yougame::staging_env()); }
 
@@ -3516,8 +3554,11 @@ std::string path_of(const std::string& user) {
 }
 std::wstring refusal(int status, const std::string& body, const std::string& why) {
   if (status == 0) return wide(why.empty() ? std::string("Sign in to YouGame in the launcher to send messages.") : why);
+#ifdef __APPLE__
+  if (status == 403) return L"Check that you are friends or shared a room today before messaging.";
+#endif
   const json j = json::parse(body, nullptr, false);
-  const std::string err = j.is_object() ? j.value("error", std::string()) : std::string();
+  const std::string err = j.is_object() && j.find("error") != j.end() && j["error"].is_string() ? j["error"].get<std::string>() : std::string();
   if (!err.empty()) return wide(err);
   if (status == 403) return L"YouGame lets you message friends and people you shared a room with today.";
   if (status == 429) return L"Too many messages for now. Try again in a bit.";
@@ -3733,12 +3774,22 @@ void dm_toggle(const std::string& user) {
   }
   if (now_open) std::thread([user] { dm::load(user, true); dm::paint(); }).detach();
 }
+#ifdef __APPLE__
+void dm_send(const std::string& user, const std::wstring& text) { dm_send_checked(user, text, {}); }
+void dm_send_checked(const std::string& user, const std::wstring& text, std::function<void(bool)> complete) {
+#else
 void dm_send(const std::string& user, const std::wstring& text) {
+#endif
   std::string utf8;
   {
     const int n = WideCharToMultiByte(CP_UTF8, 0, text.c_str(), (int)text.size(), nullptr, 0, nullptr, nullptr);
     if (n > 0) { utf8.resize(n); WideCharToMultiByte(CP_UTF8, 0, text.c_str(), (int)text.size(), utf8.data(), n, nullptr, nullptr); }
   }
+#ifdef __APPLE__
+  // Do not put an undelivered DM or Join card in the conversation.
+  if (utf8.empty() || utf8.size() > 2000) { if (complete) complete(false); return; }
+  std::thread([user, utf8, complete] {
+#else
   if (utf8.empty() || utf8.size() > 2000) return;
   {   // shown at once; YouGame's answer replaces the list
     std::lock_guard<std::mutex> lock(dm::g_mx);
@@ -3746,9 +3797,18 @@ void dm_send(const std::string& user, const std::wstring& text) {
   }
   dm::paint();
   std::thread([user, utf8] {
+#endif
     int status = 0; std::string body, why;
     const bool ok = launcher::yougame::site_call("POST", dm::path_of(user), json{{"text", utf8}}.dump(), &status, &body, &why);
+#ifdef __APPLE__
+    const auto reply = json::parse(body, nullptr, false);
+    const bool sent = ok && status >= 200 && status < 300 && !friend_reply::declined(reply) &&
+                      (body.empty() || !reply.is_discarded());
+    if (complete) complete(sent);
+    if (sent) dm::load(user, true);
+#else
     if (ok && status >= 200 && status < 300) dm::load(user, true);
+#endif
     else { std::lock_guard<std::mutex> lock(dm::g_mx); for (auto& c : dm::g_chats) if (c.user == user) c.note = dm::refusal(ok ? status : 0, body, why); }
     dm::paint();
   }).detach();

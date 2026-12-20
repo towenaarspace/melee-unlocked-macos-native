@@ -21,7 +21,7 @@ static Plan room(const Pick& a, const Pick& b, const char* me) {
   seats.push_back({{"seat", 1}, {"port", 1}, {"kind", "human"}, {"id", "human-b"}, {"name", "B"}, {"char", b.ch}, {"color", b.color}, {"team", b.team}});
   seats.push_back({{"seat", 4}, {"port", 2}, {"kind", "cpu"}, {"id", "cpu:4"}, {"name", "CPU 5"}, {"char", 9}, {"color", 0}, {"team", 1}, {"level", 3}});
   seats.push_back({{"seat", 5}, {"port", 3}, {"kind", "cpu"}, {"id", "cpu:5"}, {"name", "CPU 6"}, {"char", 2}, {"color", 0}, {"team", 1}, {"level", 3}});
-  const json f = {{"t", "yg.mu.lobby"}, {"v", 1}, {"op", "setup"}, {"rev", 9}, {"matchId", "lobby-1"}, {"seed", 77}, {"seats", seats},
+  const json f = {{"t", "yg.mu.lobby"}, {"v", 1}, {"op", "setup"}, {"mode", "teams"}, {"rev", 9}, {"matchId", "lobby-1"}, {"seed", 77}, {"seats", seats},
                   {"rules", {{"teams", true}, {"friendlyFire", false}, {"mode", "stock"}, {"stocks", 4}, {"minutes", 8}, {"pause", false}}},
                   {"stage", 31}};
   Incoming in = decode(f);

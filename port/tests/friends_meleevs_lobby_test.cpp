@@ -1,5 +1,8 @@
 // MeleeVS (Tag Battle) in the Friends v2 room: the declared mode, the mode cycle (one mode at a time, never with
 // Squad Strike), the 2 people + 2 CPU assists shape, the frozen setup's checks and the select's hints.
+#ifdef __APPLE__
+namespace host { inline void log(const char*, ...) {} }
+#endif
 #include "yougame_lobby_setup.h"
 #include "yougame_lobby_screen.h"
 #include <cstdio>
@@ -106,7 +109,13 @@ int main() {
   }
   // The host's cycle: Normal > Teams > Squad Strike > MeleeVS > Normal (Squad Strike only with its admission).
   {
-    Session host(options()); json st = room(Rules{}, "ffa"); host.receive(st); frames(host);
+    Session host(options()); json st = room(Rules{}, "ffa");
+    // Seats occupied before the host arrives are automatically reopened.
+    auto empty = st;
+    empty["rev"] = 0;
+    for (int i : {2, 3}) empty["seats"][i] = seat(i, "open", 0, 0);
+    CHECK(host.receive(empty)); frames(host);
+    CHECK(host.receive(st)); frames(host);
     CHECK(host.meleevs_available());
     CHECK(host.cycle_mode()); auto out = frames(host);
     CHECK(out.size() == 1 && out[0]["rules"]["teams"] == true && out[0]["mode"] == "teams");

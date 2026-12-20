@@ -1816,6 +1816,10 @@ bool input_poll_capture(CaptureDevice& device, int& value, int& device_index) {
       g_capturing.store(false); device = CaptureDevice::None; value = 0; device_index = 0; return true;
     }
     const bool want_keyboard = g_capture_want == CaptureDevice::None || g_capture_want == CaptureDevice::Keyboard;
+    // A key or button held when the rebind began (the A or Enter that opened it) counts again once it is let go:
+    // a baseline bit only blocks a press until its release (RecompLauncher 12-20: "can't set B to A").
+    for (int vk = 0; vk < 256; ++vk)
+      if (!g_keys[vk]) g_capture_key_baseline[vk] = false;
     for (int vk = 0; vk < 256 && want_keyboard; ++vk) {
       if (vk == VK_ESCAPE) continue;
       if (g_keys[vk] && !g_capture_key_baseline[vk]
@@ -1842,6 +1846,7 @@ bool input_poll_capture(CaptureDevice& device, int& value, int& device_index) {
     // never seen at 140).
     const uint16_t buttons = xinput_binding_buttons(xs.Gamepad.wButtons, xs.Gamepad.bLeftTrigger,
                                                     xs.Gamepad.bRightTrigger, 40, 40);
+    g_capture_pad_baseline[idx] &= buttons;
     unsigned short newly = buttons & ~g_capture_pad_baseline[idx];
     if (newly) {
       unsigned short lowest = newly & (~(newly - 1));
@@ -1849,6 +1854,7 @@ bool input_poll_capture(CaptureDevice& device, int& value, int& device_index) {
     }
     const short axes[4] = {xs.Gamepad.sThumbLX, xs.Gamepad.sThumbLY, xs.Gamepad.sThumbRX, xs.Gamepad.sThumbRY};
     for (int a = 0; a < 4; ++a) {
+      if (std::abs((int)axes[a]) <= 10000) g_capture_axis_baseline[idx][a] = axes[a];
       if (std::abs((int)axes[a]) < 20000 || std::abs((int)g_capture_axis_baseline[idx][a]) > 10000) continue;
       g_capturing.store(false); device = CaptureDevice::XInputPad; value = 0x10000 | (a << 1) | (axes[a] < 0 ? 1 : 0);
       device_index = idx; return true;
@@ -1858,9 +1864,12 @@ bool input_poll_capture(CaptureDevice& device, int& value, int& device_index) {
   uint32_t mask = gcadapter_poll(gc);
   for (int idx = 0; idx < 4; ++idx) {
     if (!(mask & (1u << idx)) || !wanted(CaptureDevice::GCAdapter, idx)) continue;
-    uint16_t newly = gc[idx].button & ~g_capture_gc_baseline[idx].button;
     // A trigger pressed most of the way counts, not only one clicked all the way in.
     constexpr int kTriggerPress = 140;
+    g_capture_gc_baseline[idx].button &= gc[idx].button;
+    if (gc[idx].trig_l < kTriggerPress) g_capture_gc_baseline[idx].trig_l = gc[idx].trig_l;
+    if (gc[idx].trig_r < kTriggerPress) g_capture_gc_baseline[idx].trig_r = gc[idx].trig_r;
+    uint16_t newly = gc[idx].button & ~g_capture_gc_baseline[idx].button;
     if (gc[idx].trig_l >= kTriggerPress && g_capture_gc_baseline[idx].trig_l < kTriggerPress) newly |= PAD_L;
     if (gc[idx].trig_r >= kTriggerPress && g_capture_gc_baseline[idx].trig_r < kTriggerPress) newly |= PAD_R;
     if (newly) {
@@ -1874,6 +1883,7 @@ bool input_poll_capture(CaptureDevice& device, int& value, int& device_index) {
       if (!wanted(CaptureDevice::DS4Pad, idx)) continue;
       PadState raw{}; uint16_t buttons=g_ds4_buttons[idx];
       if (controller_relay::active() && !relay_ps(idx,raw,buttons)) continue;
+      g_capture_ds4_baseline[idx] &= buttons;
       uint16_t newly = buttons & ~g_capture_ds4_baseline[idx];
       if (newly) {
         uint16_t lowest = newly & (uint16_t)(~(newly - 1));
@@ -1887,6 +1897,7 @@ bool input_poll_capture(CaptureDevice& device, int& value, int& device_index) {
     uint32_t mask = relay_switch_poll(swpro, buttons);
     for (int idx = 0; idx < 4; ++idx) {
       if (!(mask & (1u << idx)) || !wanted(CaptureDevice::SwitchPro, idx)) continue;
+      g_capture_swpro_baseline[idx] &= buttons[idx];
       uint16_t newly = buttons[idx] & ~g_capture_swpro_baseline[idx];
       if (newly) {
         uint16_t lowest = newly & (uint16_t)(~(newly - 1));
@@ -1903,6 +1914,7 @@ bool input_poll_capture(CaptureDevice& device, int& value, int& device_index) {
       // Bit 31 is the hat's Left (HID_HAT_LEFT), so it must be capturable: leaving it out made
       // D-pad Left unbindable on every box controller that reports its D-pad as a hat. The result
       // travels as an int and is negative for that bit; binding_set takes it back as uint32_t.
+      g_capture_hid_baseline[idx] &= buttons[idx];
       uint32_t newly = buttons[idx] & ~g_capture_hid_baseline[idx];
       if (newly) {
         uint32_t lowest = newly & ~(newly - 1);
@@ -2463,9 +2475,20 @@ static void read_devices(PadState out[4], InputDebugSnapshot& debug, bool side_e
     // key's message but not its state, so the state read below still saw Enter go down and the menu
     // chose a row. A key pressed while Shift is held is not the game's until it is let go, even when
     // Shift is let go first.
+    // Only under the YouGame app, which owns those shortcuts, and never when the player put Shift on a button of the
+    // pad (Weatherman 12-20: L on Shift and START on Enter, so L+R+A+START never quit a match).
     static bool s_chord_down[256], s_chord_held[256];
+    const bool shift_is_a_button = [&] {
+      for (size_t i = 0; i < (size_t)BindAction::Count; ++i) {
+        const int vk = g_key_bindings.vk[i];
+        if (i != (size_t)BindAction::StickMod && (vk == VK_SHIFT || vk == VK_LSHIFT || vk == VK_RSHIFT)) return true;
+      }
+      return false;
+    }();
+    const bool youGame_shortcuts = yougame::active() && !shift_is_a_button;
     auto youGame_chord = [&](int vk) {
       if (vk != VK_TAB && vk != VK_RETURN && vk != VK_BACK && vk != VK_ESCAPE) return false;
+      if (!youGame_shortcuts) { s_chord_held[vk & 0xFF] = false; return false; }
       const bool down = (GetAsyncKeyState(vk) & 0x8000) != 0 || g_keys[vk];
       if (!down) s_chord_held[vk] = false;
       else if (!s_chord_down[vk] && (GetAsyncKeyState(VK_SHIFT) & 0x8000)) s_chord_held[vk] = true;
@@ -3455,6 +3478,7 @@ void input_debug_snapshot(InputDebugSnapshot& snapshot) {
     for (int idx = 0; idx < 4; ++idx) {
       if (!(hid_mask & (1u << idx))) { hid[idx] = {}; hid[idx].err = -1; continue; }
       snapshot.hid_connected[idx] = true;
+      snapshot.hid_buttons[idx] = buttons[idx];
       snapshot.hid_actions[idx] = hid_apply_bindings(idx, buttons[idx], hid[idx], g_box_hid[1][idx]);
     }
   }

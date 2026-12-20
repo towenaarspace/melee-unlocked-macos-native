@@ -15,7 +15,10 @@ namespace pages {
 
 enum Act {
   G_BROWSE, G_SEGMENT, G_PLAY, G_OWN_CODE, G_WHATS_NEW, G_UPDATE, G_GET_SLIPPI, G_YG_CONNECT, G_YG_OPEN, G_EXTENSION,
-  G_MODS_FOLDER, G_CHOOSE_VERSION, G_SEND_LOGS, G_BETA
+  G_MODS_FOLDER, G_CHOOSE_VERSION, G_SEND_LOGS, G_BETA,
+#ifdef __APPLE__
+  G_AUTO_UPDATE,
+#endif
 };
 
 // What the page shows, gathered from core by the window.
@@ -27,6 +30,9 @@ struct GameState {
   QColor version_dot;
   QString update_label;
   bool update_enabled = true;
+#ifdef __APPLE__
+  bool auto_update = false;
+#endif
   bool slippi_ok = false;
   QString slippi_line;
   bool yg_coming_soon = false, yg_signed_in = false, yg_busy = false;

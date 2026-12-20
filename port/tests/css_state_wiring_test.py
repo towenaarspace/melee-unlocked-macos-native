@@ -2,6 +2,7 @@
 from pathlib import Path
 import re
 import shutil
+import sys
 import subprocess
 import tempfile
 import unittest
@@ -61,7 +62,8 @@ class CssStateWiringTest(unittest.TestCase):
         with tempfile.TemporaryDirectory(prefix="css-state-") as directory:
             for squad in ([], ["-DMU_SQUAD=1"]):
                 exe = Path(directory) / ("squad" if squad else "plain")
-                subprocess.run([cc, "-std=c11", "-Wall", "-Wextra", "-Werror", "-DMU_NATIVE", *squad,
+                subprocess.run([cc, "-std=c11", "-Wall", "-Wextra", "-Werror",
+                                *(["-Wno-unknown-attributes"] if sys.platform == "darwin" else []), "-DMU_NATIVE", *squad,
                                 "-I", str(ROOT / "sourceport/game/include"), "-I", str(ROOT / "port/runtime/abi"),
                                 str(ROOT / "port/tests/css_state_test.c"),
                                 str(ROOT / "sourceport/game/shim/mu_css_state.c"), "-o", str(exe)],

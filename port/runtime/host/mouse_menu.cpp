@@ -96,7 +96,13 @@ void set_enabled(bool on) {
   if (!on) { std::lock_guard<std::mutex> lock(g_mx); g_shown = false; g_events = Events{}; }
 }
 bool enabled() { return g_enabled.load(std::memory_order_relaxed); }
-bool on() { return host::lobby_beta() && g_enabled.load(std::memory_order_relaxed); }
+std::atomic<uint32_t> g_room_at{0};   // set_top_buttons: a Friends room's select is up (its Rules and Lobby take clicks)
+bool on() {
+  if (!g_enabled.load(std::memory_order_relaxed)) return false;
+  if (host::lobby_beta()) return true;
+  const uint32_t at = g_room_at.load(std::memory_order_relaxed);
+  return at && host::retrace_count() - at <= 4;
+}
 
 void on_move(int x, int y) {
   if (!on()) return;
@@ -190,6 +196,7 @@ void set_door_card(const std::vector<CardRow>& rows, int current) {
 void set_top_buttons(const std::vector<TopButton>& buttons) {
   std::lock_guard<std::mutex> lock(g_mx);
   g_top = buttons; g_top_at = host::retrace_count();
+  g_room_at.store(std::max<uint32_t>(1, g_top_at), std::memory_order_relaxed);
 }
 
 void apply(PadState out[4]) {

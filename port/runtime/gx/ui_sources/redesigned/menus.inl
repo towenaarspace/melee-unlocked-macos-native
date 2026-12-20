@@ -1788,7 +1788,10 @@ inline void draw_port_door(ImDrawList* dl, const theme::Fonts& f, assets::DiscAs
         // The still portrait by default. With "Live 3D fighters" on (MU_RUI_FLAG_LIVE3D), locked fighters
         // loop their idle (Motion Full); a hovering cursor keeps the still, so sweeping the roster never
         // queues a bake per fighter passed over.
-        const bool live_on = (snap.active_flags & MU_RUI_FLAG_LIVE3D) != 0;
+        // Also where the game's own view is not offered (Direct3D 11, Vulkan, DLSS, frame generation, path tracing, a
+        // Friends room): the host's GPU fighter animates on every backend (owner 12-20: no setting to explain).
+        const bool live_on = (snap.active_flags & MU_RUI_FLAG_LIVE3D) != 0 ||
+                             (gx::redesigned_ui::live3d_wanted() && bank.live_fighters_available());
         // X / Y: the new costume's HD portrait takes a few frames to load. Until it is in, the door
         // keeps the costume it showed (the slot would show the disc's small picture in between).
         constexpr int kDoors = 6;   // up to six ports (Triples)

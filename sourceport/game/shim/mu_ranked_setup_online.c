@@ -7,6 +7,7 @@ void gm_801A4B60(void);
 #include <string.h>
 void mu_online_abi_log(const char* text);
 int snprintf(char* buffer, __SIZE_TYPE__ size, const char* format, ...);
+int mu_lobby_set_games(void);   /* a Friends room's set (mu_slippi_menu.c): the same screens, no ladder, the room stays */
 
 static int update_set_active, update_result_pending;
 int mu_ranked_update_busy(void) { return update_set_active; }
@@ -50,9 +51,17 @@ static void abort_setup(const char* why)
      * update gate. A conclusive game whose link is gone now gets here, not to finish_game's abort. */
     update_result_pending = 1;
     mu_ranked_setup_disconnect(&model);
-    mu_slippi_cmd(0xC2, &mode, 1, NULL, 0, NULL);
-    mu_slippi_cleanup_connections();
+    if (!mu_lobby_set_games()) {   /* a Friends room closes this match's link itself, on its select */
+        mu_slippi_cmd(0xC2, &mode, 1, NULL, 0, NULL);
+        mu_slippi_cleanup_connections();
+    }
     gm_801A4B60();
+}
+/* Friends: this player leaves the set from its screens (B held). The room stays; the other side sees the link go. */
+void mu_ranked_setup_leave(void)
+{
+    if (!mu_lobby_set_games() || ended || model.status != MU_SETUP_ACTIVE) return;
+    abort_setup("left by this player");
 }
 static void publish_result(void)
 {
@@ -79,7 +88,7 @@ static void publish_result(void)
         /* Gameplay clears stage-selected flags between games. Publish the
          * agreed stage explicitly so BF's overwrite is used by the host. */
         selection.stage_opt = MU_SLP_STAGE_PICK;
-        selection.online_mode = MU_SLP_MODE_RANKED;
+        selection.online_mode = mu_lobby_set_games() ? MU_SLP_MODE_DIRECT : MU_SLP_MODE_RANKED;
         mu_slippi_set_selections(&selection);
     }
     sent_result = 1;
@@ -119,7 +128,7 @@ void mu_ranked_setup_begin(void)
                  (unsigned)previous.stage);
         abort_setup(why); return;
     }
-    if (!model.set->tiebreak_num) {
+    if (!model.set->tiebreak_num && !mu_lobby_set_games()) {
         /* minor_load :44-50, game_setup_N. */
         status = (MuYgU8)(9 + model.set->cur_game);
         mu_slippi_cmd(0xC4, &status, 1, NULL, 0, NULL);

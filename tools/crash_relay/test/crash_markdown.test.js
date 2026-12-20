@@ -445,3 +445,10 @@ test("the session before the last one is kept, scrubbed, after the last session'
   assert.ok(report.markdown.indexOf("## melee_port.log") < report.markdown.indexOf("## melee_port.prev.log"));
   assert.ok(MAX_MARKDOWN_BYTES >= (256 + 512 + 384 + 128) * 1024);
 });
+
+test("Mac error output keeps diagnostic lines and removes private values", () => {
+  const bytes = zip([["melee_port.stderr.log", "renderer stopped\npassword=PRIVATE_VALUE\n"]]);
+  const report = sanitizedReport(bytes, "1.0.98", "Source Port", "", "", "logs");
+  assert.match(report.markdown, /renderer stopped/);
+  assert.doesNotMatch(report.markdown, /PRIVATE_VALUE/);
+});

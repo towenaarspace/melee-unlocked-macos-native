@@ -15,6 +15,8 @@ void mu_ranked_setup_set_draft(const MuRankedSetupChoice*);
 int mu_ranked_setup_submit(const MuRankedSetupChoice*, int automatic);
 /* Capture the finalized online winner before scene exit destroys fighter data. */
 void mu_ranked_setup_game_result(int winner, unsigned end_mode, int disconnected);
+/* A Friends room's set: leave it from the ban screens (nothing in Ranked). */
+void mu_ranked_setup_leave(void);
 int mu_ranked_setup_finish_game(int connected, MuYgU16 stage);
 /* True only with paired host/game YOUGAME_AGENT_TEST_HOOK builds and rankedCpu. */
 int mu_ranked_setup_cpu(void);

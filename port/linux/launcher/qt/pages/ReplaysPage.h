@@ -98,7 +98,7 @@ class ReplaysPage : public QWidget {
 
  private:
   enum Act { R_FOLDER, R_SORT, R_HIDE_SHORT, R_BROWSE, R_REFRESH, R_SAVE, R_LIVE, R_WATCH, R_AS_PLAYED, R_CLEAR_QUEUE,
-             R_WATCH_QUEUE, R_BACK, R_PREV, R_NEXT };
+             R_WATCH_QUEUE, R_BACK, R_PREV, R_NEXT, R_LUNAR };
   struct Hit { QRectF r; int act; bool enabled; };
   void rebuild(bool keep_selection = true);
   void count_status();

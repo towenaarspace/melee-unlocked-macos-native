@@ -170,7 +170,11 @@ inline std::string newest_game_dir(const std::string& first, const std::vector<s
   all.insert(all.end(), others.begin(), others.end());
   for (const auto& dir : all) {
     std::error_code ec;
+#ifdef __APPLE__
+    const auto when = std::filesystem::last_write_time(std::filesystem::u8path(dir + "/melee_port.log"), ec);
+#else
     const auto when = std::filesystem::last_write_time(std::filesystem::u8path(dir + "\\melee_port.log"), ec);
+#endif
     if (ec) continue;
     if (!found || when > best_time) { best = dir; best_time = when; found = true; }
   }
@@ -262,6 +266,9 @@ inline std::vector<uint8_t> capped_zip(std::vector<File>& files, size_t max = kM
   std::vector<File> safe;
   for (const auto& f : files)
     if (f.first == "melee_port_crash.txt" || f.first == "melee_port.log" || f.first == "melee_port.prev.log" ||
+#ifdef __APPLE__
+        f.first == "melee_port.stderr.log" ||
+#endif
         f.first == "lobby.log" || f.first == "session.trace" || f.first == "launcher.log" ||
         f.first == "launcher-yougame.log" || f.first == "media_window.log" || f.first == "game_session.txt")
       safe.emplace_back(f.first, private_report_text(f.first, f.second));

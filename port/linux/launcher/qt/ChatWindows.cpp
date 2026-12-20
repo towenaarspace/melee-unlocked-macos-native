@@ -1,8 +1,10 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #include "ChatWindows.h"
+#include "SwiftChat.h"
 #include "Theme.h"
 
 #include <QFrame>
+#include <algorithm>
 #include <QHBoxLayout>
 #include <QLabel>
 #include <QLineEdit>
@@ -20,7 +22,53 @@ QString q(const std::string& s) { return QString::fromStdString(s); }
 QString bare(const std::string& s) { const auto h = s.find('#'); return q(h != std::string::npos && h > 0 ? s.substr(0, h) : s); }
 }  // namespace
 
-ChatWindows::ChatWindows(QWidget* host) : QObject(host), host_(host) {}
+ChatWindows::ChatWindows(QWidget* host) : QObject(host), host_(host) {
+  if (swift_chat::available())
+    swift_chat::on_drag([this](const std::string& user, double dx, double dy, bool double_click) {
+      if (double_click) offsets_.erase(user);
+      else offsets_[user] += QPointF(dx, dy);
+      place_swift(user);
+    });
+}
+
+// Windows' docked chats (launcher_skin_beta.inl beta_dms): newest on the right along the bottom, an open window over
+// its place, a folded one as its tab.
+void ChatWindows::update_swift(const std::vector<core::yglobby::DmChat>& chats, int right, int bottom, bool shown) {
+  for (auto it = swift_.begin(); it != swift_.end();) {
+    const bool open = std::any_of(chats.begin(), chats.end(), [&](const auto& c) { return c.user == it->first; });
+    if (open) { ++it; continue; }
+    it->second.view->deleteLater();
+    offsets_.erase(it->first);
+    it = swift_.erase(it);
+  }
+  int x = right;
+  for (auto c = chats.rbegin(); c != chats.rend(); ++c) {
+    SwiftBox& b = swift_[c->user];
+    if (!b.view) b.view = swift_chat::conversation(host_, c->user);
+    if (!b.view) continue;
+    const int w = c->expanded ? 300 : 200, h = c->expanded ? 380 : 40;
+    x -= w;
+    b.open = c->expanded;
+    b.base = QRect(x, bottom - h, w, h);
+    x -= kGap;
+    if (!shown || x + w < 0) { b.view->hide(); continue; }
+    place_swift(c->user);
+    b.view->show();
+    b.view->raise();
+  }
+}
+void ChatWindows::place_swift(const std::string& user) {
+  auto it = swift_.find(user);
+  if (it == swift_.end() || !it->second.view) return;
+  QRect r = it->second.base;
+  if (it->second.open) {   // only an open window moves; kept inside the window
+    const QPointF off = offsets_.count(user) ? offsets_[user] : QPointF();
+    r.translate(off.toPoint());
+    r.moveLeft(std::clamp(r.left(), 0, std::max(0, host_->width() - r.width())));
+    r.moveTop(std::clamp(r.top(), 0, std::max(0, host_->height() - r.height())));
+  }
+  it->second.view->setGeometry(r);
+}
 
 ChatWindows::Box& ChatWindows::box_for(const core::yglobby::DmChat& chat) {
   auto found = boxes_.find(chat.user);
@@ -79,6 +127,7 @@ ChatWindows::Box& ChatWindows::box_for(const core::yglobby::DmChat& chat) {
 }
 
 void ChatWindows::update(const std::vector<core::yglobby::DmChat>& chats, int right, int bottom, bool shown) {
+  if (swift_chat::available()) { update_swift(chats, right, bottom, shown); return; }
   // Gone conversations lose their windows.
   for (auto it = boxes_.begin(); it != boxes_.end();) {
     const bool open = std::any_of(chats.begin(), chats.end(), [&](const auto& c) { return c.user == it->first; });

@@ -354,6 +354,10 @@ void worker() {
 // the game is not detected, whether or not the game is running. Current user only, no elevation.
 void register_launch(const std::string& application_id) {
   wchar_t self[MAX_PATH]{};
+#ifdef __APPLE__
+  (void)self; (void)application_id;
+  return;   // the Mac has no desktop entries or xdg-mime: link types come from an app's Info.plist
+#endif
 #ifndef _WIN32
   // Linux: a discord-<id>:// link opens the game through a desktop entry for that URL scheme, the
   // freedesktop way of doing what the registry keys below do on Windows.

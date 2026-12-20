@@ -1304,6 +1304,17 @@ int mu_online_engine_gate(int* count)
         }
         return *count != 0;
     }
+#ifdef MU_MAC_HOST
+    /* The first body precedes network frame 1. A local menu sample left
+     * here would put different sticks/buttons in the two -123 replay events.
+     * No network sample can have been queued before loop_entered. Use the
+     * same neutral renewal as a direct boot, once per match. */
+    if (!mu_online.loop_entered && *count > 0) {
+        HSD_PadFlushQueue(HSD_PAD_FLUSH_QUEUE_THROWAWAY);
+        *count = 0;
+        mu_online.force_pad_renew = 1;
+    }
+#endif
     mu_online.loop_entered = 1;
     if (*count <= 0 && !mu_online.rollback_active) {
         if (mu_online.force_pad_renew) {
@@ -1402,6 +1413,14 @@ static int singles_winner(int end_method)
 /* The tournament uses the exact existing singles winner, without changing online reports. */
 int mu_online_singles_winner(int end_method) { return singles_winner(end_method); }
 
+#ifndef MU_NO_SLIPPI
+/* This game belongs to a set: YouGame Ranked's, or a Friends room's (mu_slippi_menu.c mu_lobby_set_games). */
+static int set_game(void)
+{
+    extern int mu_lobby_set_games(void);
+    return mu_online.mode == ONLINE_MODE_RANKED || mu_lobby_set_games() != 0;
+}
+#endif
 /* InitOnlinePlay's FN_HandleGameCompleted, called once the game can no longer be rolled back: the
  * game report (CMD_REPORT_GAME). Slippi runs CreateMatchEndData first only for the winner callback,
  * which reads nothing from it but the end method, so that is read from the scene state directly
@@ -1419,7 +1438,7 @@ static void report_game(void)
     put32(b + RGB_GAME_INDEX, online_game_index);
 #ifndef MU_NO_SLIPPI
     /* asm Online/Core/InitOnlinePlay.asm:320-400. */
-    put32(b + RGB_TIEBREAKER_INDEX, mu_online.mode == ONLINE_MODE_RANKED ? mu_ranked_set()->tiebreak_num : 0);
+    put32(b + RGB_TIEBREAKER_INDEX, set_game() ? mu_ranked_set()->tiebreak_num : 0);
 #else
     put32(b + RGB_TIEBREAKER_INDEX, 0);
 #endif
@@ -1428,7 +1447,7 @@ static void report_game(void)
     /* VSSceneDecide calls SinglesDetermineWinner independently of the report's
      * special -2/-3 winner codes (asm main.asm:628-655). Desync exits replay;
      * only a disconnect aborts the set. Preserve that result before encoding. */
-    if (mu_online.mode == ONLINE_MODE_RANKED)
+    if (set_game())
         mu_ranked_setup_game_result(winner, end_method, mu_online.disconnect_displayed);
 #endif
     if (mu_online.disconnect_displayed) {
@@ -1960,7 +1979,7 @@ void mu_online_start_melee(StartMeleeData* data)
     mu_online_rules_clear();
     /* asm InitOnlinePlay.asm:38-50: Ranked indices belong to the set. */
 #ifndef MU_NO_SLIPPI
-    if (mu_online.mode == ONLINE_MODE_RANKED) online_game_index = mu_ranked_set()->cur_game;
+    if (set_game()) online_game_index = mu_ranked_set()->cur_game;
     else
 #endif
         online_game_index++;
@@ -1987,7 +2006,7 @@ void mu_online_start_melee(StartMeleeData* data)
 #ifndef MU_NO_SLIPPI
     /* asm InitOnlinePlay.asm:148-189: ties are one stock / three minutes.
      * Exit/desync replay retains the host's recovery values. */
-    if (mu_online.mode == ONLINE_MODE_RANKED && mu_ranked_set()->tiebreak_num &&
+    if (set_game() && mu_ranked_set()->tiebreak_num &&
         mu_ranked_set()->last_end_mode != END_LRAS) {
         u8* info = mu_online.match_state + MSRB_GAME_INFO_BLOCK;
         put32(info + 0x10, 180);

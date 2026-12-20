@@ -1,7 +1,10 @@
 #include "test_env.h"
 #include "input_binding_types.h"
 #include <algorithm>
-#ifdef __APPLE__
+// MELEE_MAC_DIRECT_ADAPTER (port/mac/build_full.py): the Mac host reads the adapter itself, through
+// libusb or, as Apple's HID driver owns it, through IOKit's HID API (port/mac/gc_adapter_hid_mac.cpp),
+// and still takes the YouGame app's mirror when the app starts it. Without it, only the mirror.
+#if defined(__APPLE__) && !defined(MELEE_MAC_DIRECT_ADAPTER)
 #include "host.h"
 #include "gc_adapter_mirror_mac.h"
 namespace host {
@@ -45,6 +48,9 @@ uint32_t gcadapter2_poll(PadState*) { return 0; }   // a second adapter: not on 
 #include "yougame_link.h"
 #ifndef _WIN32
 #include "pad_mirror_posix.h"
+#endif
+#ifdef __APPLE__
+#include "../../mac/gc_adapter_hid_mac.h"
 #endif
 #include "phob.h"
 #include "phob_adapter_input.h"
@@ -352,7 +358,20 @@ libusb_device* find_adapter(libusb_device** list, ssize_t count, std::string* ot
 
 // One overlapped read or write on the HID handle, with the result in libusb's terms so both routes
 // share the reader's error handling.
-#ifndef _WIN32
+#if defined(__APPLE__)
+// macOS: Apple's HID driver owns the adapter, so this is the route that normally reads it.
+int hid_transfer(bool write, uint8_t* data, DWORD length, DWORD* done, DWORD timeout_ms) {
+  if (write) {
+    const int rc = mac_gc_hid::write(data, length);
+    *done = rc == 0 ? length : 0;
+    return rc;
+  }
+  size_t got = 0;
+  const int rc = mac_gc_hid::read(data, length, &got, timeout_ms);
+  *done = (DWORD)got;
+  return rc;
+}
+#elif !defined(_WIN32)
 // Linux reads the adapter through libusb only (no WinUSB problem to work around), so the HID route
 // is never opened there.
 int hid_transfer(bool, uint8_t*, DWORD, DWORD* done, DWORD) { *done = 0; return LIBUSB_ERROR_IO; }
@@ -705,8 +724,12 @@ void close_adapter(bool reset_transport = false) {
     const int rc = libusb_reset_device(g_dev);
     log("gc adapter: USB reset %s; reopening the connection", libusb_error_name(rc));
   } else if (reset_transport && g_hid != INVALID_HANDLE_VALUE) {
+#ifdef __APPLE__
+    mac_gc_hid::flush();
+#else
     if (!HidD_FlushQueue(g_hid))
       log("gc adapter: HID queue flush failed (%lu); reopening the connection", GetLastError());
+#endif
   }
   if (g_dev) {
     if (g_claimed) libusb_release_interface(g_dev, g_iface);
@@ -718,7 +741,11 @@ void close_adapter(bool reset_transport = false) {
     g_dev = nullptr;
   }
   g_claimed = false;
+#ifdef __APPLE__
+  if (g_hid != INVALID_HANDLE_VALUE) { mac_gc_hid::close(); g_hid = INVALID_HANDLE_VALUE; }
+#else
   if (g_hid != INVALID_HANDLE_VALUE) { CloseHandle(g_hid); g_hid = INVALID_HANDLE_VALUE; }
+#endif
   std::lock_guard<std::mutex> lk(g_mutex);
   g_have_report = false;
   for (auto& o : g_origin) o.set = false;
@@ -738,7 +765,33 @@ void start_threads() {
 
 // The adapter as a HID device. Only interface paths that name the adapter are opened, so no other
 // HID device is touched by the scan.
-#ifndef _WIN32
+#if defined(__APPLE__)
+bool open_hid() {
+  if (!direct_adapter_allowed()) return false;
+#ifdef GC_ADAPTER_TEST_HOOK
+  ++g_test_hid_opens;
+  return false;
+#endif
+  uint32_t in_len = 37, out_len = 5;
+  bool seen = false;
+  std::string error;
+  if (!mac_gc_hid::open(&in_len, &out_len, &seen, &error)) {
+    if (seen && !g_logged_hid_fail) {
+      log("gc adapter: present as a HID device but cannot be opened (%s)", error.c_str());
+      g_logged_hid_fail = true;
+    }
+    return false;
+  }
+  g_hid_in_len = in_len; g_hid_out_len = out_len;
+  g_hid = (HANDLE)(uintptr_t)1;   // the route is open; the device itself lives in gc_adapter_hid_mac.cpp
+  set_problem("");
+  log("gc adapter: opened through HID (input report %lu bytes, output report %lu bytes)",
+      (unsigned long)g_hid_in_len, (unsigned long)g_hid_out_len);
+  g_logged_hid_fail = false;
+  start_threads();
+  return true;
+}
+#elif !defined(_WIN32)
 bool open_hid() { return false; }
 #else
 bool open_hid() {
@@ -955,7 +1008,13 @@ bool open_libusb() {
 // libusb first, so an adapter that works today is opened exactly as before.
 bool open_adapter() {
   if (!direct_adapter_allowed()) return false;
+#ifdef __APPLE__
+  // macOS's own HID driver always holds the adapter, so libusb would be refused (and would blame another
+  // program): the HID route first, libusb only for an adapter that is not a HID device.
+  return open_hid() || open_libusb();
+#else
   return open_libusb() || open_hid();
+#endif
 }
 
 // Finding and opening the adapter runs here, never on the game's thread. Listing the USB devices

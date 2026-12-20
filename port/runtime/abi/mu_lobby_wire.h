@@ -97,6 +97,7 @@
  * 3 stocks or time, 4 items, 5-7 movement assists), teams, time, stocks, minutes, items (0xFF off, 0-4), seats, the view's mode bits}. */
 #include "mu_movement_assists.h"
 #define MU_LOBBY_OP_SETTINGS 26
+#define MU_LOBBY_CELL_SET 11   /* the panel's Set row (its place is under Items) */
 /* IN1's Invite link: the host copies what friends type in Join (this room's short code) and says so. {op} */
 #define MU_LOBBY_OP_INVITE_LINK 27
 /* IN2: invite the host's cached YouGame friend at that index to this room (a launcher notice + sound). {op, index} */
@@ -105,7 +106,10 @@
  * window (yougame live_watch; picture in picture and warm up from it), and Friends takes this player back into the
  * same room. {op} */
 #define MU_LOBBY_OP_SIT_OUT 29
-#define MU_LOBBY_OP_COUNT 30
+/* Friends sets (owner 12-03 pick E, 12-20): how many games the started match's set has, 0 a single game. Answers one
+ * byte, the count itself (3 or 5), for two people on two machines; the select then goes to Ranked's ban screens. {op} */
+#define MU_LOBBY_OP_SET_GAMES 30
+#define MU_LOBBY_OP_COUNT 31
 #define MU_LOBBY_RULES_X_SIZE 11
 
 #define MU_LOBBY_SEATS 6            /* the most a Friends room seats (Triples); a v1 room has 4 */
@@ -306,7 +310,7 @@ static inline size_t mu_lobby_request_size(unsigned op)
     case MU_LOBBY_OP_LOCAL_SEAT: case MU_LOBBY_OP_START: case MU_LOBBY_OP_STAGE_SELECT: case MU_LOBBY_OP_KICK:
     case MU_LOBBY_OP_CONTROLS: return 2;
     case MU_LOBBY_OP_SETTINGS: return 10;
-    case MU_LOBBY_OP_INVITE_LINK: case MU_LOBBY_OP_SIT_OUT: return 1;
+    case MU_LOBBY_OP_INVITE_LINK: case MU_LOBBY_OP_SIT_OUT: case MU_LOBBY_OP_SET_GAMES: return 1;
     case MU_LOBBY_OP_INVITE_FRIEND: return 2;
     case MU_LOBBY_OP_DOOR_MENU: return 3;
     case MU_LOBBY_OP_COSTUMES: return 1 + MU_LOBBY_CHARS;
@@ -329,9 +333,18 @@ static inline int mu_lobby_rules_ok(const unsigned char* r)
            r[4] >= (r[2] ? MU_LOBBY_RULE_MIN : MU_LOBBY_NO_TIMER) && r[4] <= MU_LOBBY_RULE_MAX && r[5] <= 1;
 }
 
+/* RULES_X byte 9: the damage ratio (5-20), and in the two bits above it the room's set: 0 single games, 1 best of 3,
+ * 2 best of 5. A build before sets reads such a byte as a damage ratio out of range and never acknowledges it. */
+#define MU_LOBBY_RX_SET_SHIFT 6
+#define MU_LOBBY_RX_RATIO 0x3Fu
+#define MU_LOBBY_SET_OPTIONS 3
+static inline unsigned mu_lobby_rules_x_set(const unsigned char* x) { return x[9] >> MU_LOBBY_RX_SET_SHIFT; }
+static inline unsigned mu_lobby_set_length(unsigned option) { return option == 1 ? 3u : option == 2 ? 5u : 0u; }
 static inline int mu_lobby_rules_x_ok(const unsigned char* x)
 {
-    return (x[0] == 0xFF || x[0] <= 4) && x[9] >= 5 && x[9] <= 20 && mu_room_flags_ok(x[10]);
+    const unsigned ratio = x[9] & MU_LOBBY_RX_RATIO;
+    return (x[0] == 0xFF || x[0] <= 4) && ratio >= 5 && ratio <= 20 && mu_lobby_rules_x_set(x) < MU_LOBBY_SET_OPTIONS &&
+           mu_room_flags_ok(x[10]);
 }
 
 /* Melee's own costume counts by fighter (gm_1601.c lbl_803D51A0 ncolors), for a build that never said. */
@@ -378,7 +391,7 @@ static inline int mu_lobby_request_ok(const unsigned char* p, size_t n)
     case MU_LOBBY_OP_DOOR_MENU: return (p[1] < MU_LOBBY_SEATS || p[1] == MU_LOBBY_NONE) && (p[2] & 15) <= ((p[2] >> 4) == 1 ? 8 : 7) && (p[2] >> 4) <= 3;
     case MU_LOBBY_OP_INVITE_FRIEND: return p[1] < 8;
     case MU_LOBBY_OP_CONTROLS: return p[1] <= 4 || (p[1] >= 7 && p[1] <= MU_ASSIST_BUFFER_RIGHT);
-    case MU_LOBBY_OP_SETTINGS: return p[1] <= 2 && p[2] <= (p[1] == 1 ? 10 : 4);   /* 2: VR3 Rules tabs */
+    case MU_LOBBY_OP_SETTINGS: return p[1] <= 2 && p[2] <= (p[1] == 1 ? MU_LOBBY_CELL_SET : 4);   /* 2: VR3 Rules tabs */
     case MU_LOBBY_OP_COSTUMES: return mu_lobby_costumes_ok(p + 1);
     default: return 1;
     }

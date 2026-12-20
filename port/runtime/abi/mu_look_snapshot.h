@@ -21,6 +21,13 @@ static inline float mu_look_world_radius(float radius, const float matrix[3][4])
 typedef struct MuLookCapsule { float ax, ay, bx, by, radius; } MuLookCapsule;
 typedef struct MuLookBone { float ax, ay, bx, by; } MuLookBone;
 typedef struct MuLookStageLine { float x0, y0, x1, y1; int floor, platform; } MuLookStageLine;
+typedef struct MuBlastMap {
+    float left, right, top, bottom;
+    struct { float x, y; int active, outside; } players[4];
+    int stage_line_count;
+    MuLookStageLine stage_lines[MU_LOOK_STAGE_LINES];
+} MuBlastMap;
+
 typedef struct MuLookFighter {
     int present, kind, external, costume, team, stocks;
     int action;

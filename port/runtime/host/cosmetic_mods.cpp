@@ -21,6 +21,17 @@
 #include <winhttp.h>   // one-click mod looks (install_official_look)
 #pragma comment(lib, "winhttp.lib")
 #endif
+#ifdef __APPLE__
+// The Mac installs the looks as Windows does: the compat WinHTTP downloads, the app's own xdelta3 builds.
+#include <winhttp.h>
+#include <spawn.h>
+#include <fcntl.h>
+#include <signal.h>
+#include <sys/wait.h>
+#include <unistd.h>
+#include "../../mac/platform_paths.h"
+extern char** environ;
+#endif
 #include <thread>
 
 #include <algorithm>
@@ -7838,6 +7849,50 @@ bool file_matches(const fs::path& file, uint64_t size, const char* sha) {
   return fs::is_regular_file(file, ec) && fs::file_size(file, ec) == size && !ec && look_file_sha256(file) == sha;
 }
 
+#ifdef __APPLE__
+// The app's own xdelta3 (Contents/Resources/tools, port/mac/build_mod_tools.py) unless a test names another. Nothing
+// is ever downloaded for it: the Windows tool the catalog pins cannot run on a Mac.
+fs::path prepare_xdelta(const fs::path& preferred, bool, std::string* error) {
+  std::error_code ec;
+  if (!preferred.empty() && fs::is_regular_file(preferred, ec)) return preferred;
+  const fs::path shipped = mac_host::resources() / "tools" / "xdelta3";
+  if (fs::is_regular_file(shipped, ec)) return shipped;
+  *error = "The patch tool that comes with the game is missing; reinstall Melee Unlocked.";
+  return {};
+}
+// xdelta3 -d -f -s <source> <patch> <out>, no window, waited for (up to 10 minutes: the discs are big).
+bool run_xdelta(const fs::path& xdelta, const fs::path& source, const fs::path& patch, const fs::path& out, std::string* error) {
+  const fs::path tool = prepare_xdelta(xdelta, false, error);
+  if (tool.empty()) return false;
+  std::vector<std::string> args{tool.string(), "-d", "-f", "-s", source.string(), patch.string(), out.string()};
+  std::vector<char*> argv;
+  for (auto& a : args) argv.push_back(a.data());
+  argv.push_back(nullptr);
+  posix_spawn_file_actions_t fa;
+  posix_spawn_file_actions_init(&fa);
+  posix_spawn_file_actions_addopen(&fa, 0, "/dev/null", O_RDONLY, 0);
+  posix_spawn_file_actions_addopen(&fa, 1, "/dev/null", O_WRONLY, 0);
+  posix_spawn_file_actions_addopen(&fa, 2, "/dev/null", O_WRONLY, 0);
+  pid_t pid = 0;
+  const int rc = posix_spawn(&pid, argv[0], &fa, nullptr, argv.data(), environ);
+  posix_spawn_file_actions_destroy(&fa);
+  if (rc != 0) { *error = "The patch tool could not start."; return false; }
+  int status = 0;
+  bool done = false;
+  for (int waited = 0; waited < 600 * 10; ++waited) {
+    const pid_t r = waitpid(pid, &status, WNOHANG);
+    if (r == pid) { done = true; break; }
+    if (r < 0) break;
+    usleep(100 * 1000);
+  }
+  if (!done) { kill(pid, SIGKILL); waitpid(pid, &status, 0); *error = "Building the patch timed out."; return false; }
+  if (!WIFEXITED(status) || WEXITSTATUS(status) != 0) {
+    *error = "The patch tool failed (exit code " + std::to_string(WIFEXITED(status) ? WEXITSTATUS(status) : -1) + ").";
+    return false;
+  }
+  return true;
+}
+#endif
 #ifdef _WIN32
 fs::path prepare_xdelta(const fs::path& preferred, bool recover, std::string* error);
 // xdelta3 -d -f -s <source> <patch> <out>, hidden, waited for (up to 10 minutes: the discs are big).
@@ -7925,7 +7980,7 @@ void set_tool_recovery(bool allowed) { g_tool_recovery = allowed; }
 bool build_look_packs(const std::string& patcher_folder, const std::string& retail_disc, const std::string& xdelta_tool,
                       std::string* message) {
   std::string local; if (!message) message = &local;
-#ifndef _WIN32
+#if !defined(_WIN32) && !defined(__APPLE__)
   (void)patcher_folder; (void)retail_disc; (void)xdelta_tool;
   *message = "Building the exact looks is Windows only for now."; return false;
 #else
@@ -8015,7 +8070,7 @@ fs::path official_disc(const std::string& mods_folder, int variant) {
   return fs::u8path(mods_folder) / L"Discs" / fs::u8path(kAnimeleeDiscs[variant].disc);
 }
 
-#ifdef _WIN32
+#if defined(_WIN32) || defined(__APPLE__)
 // One HTTPS GET, redirects followed but never down to HTTP. With `out` the body streams to that file
 // (at most `limit` bytes, progress reported to `which`); without it, into `text`.
 bool https_get(const std::string& url, const fs::path* out, std::string* text, uint64_t limit, std::string* error) {
@@ -8066,6 +8121,7 @@ bool https_get(const std::string& url, const fs::path* out, std::string* text, u
   return ok;
 }
 
+#ifdef _WIN32   // the Mac has its own (above)
 fs::path prepare_xdelta(const fs::path& preferred, bool recover, std::string* error) {
   std::error_code ec;
   if (!recover && !preferred.empty() && fs::is_regular_file(preferred, ec)) return preferred;
@@ -8101,6 +8157,7 @@ fs::path prepare_xdelta(const fs::path& preferred, bool recover, std::string* er
   host::log("looks: recovered the verified patch tool in the cosmetic catalog");
   return cached;
 }
+#endif
 
 // The authors' Mediafire page names the file's current download address; only that address is
 // followed, and only on Mediafire's own download hosts. The file must then match its pin exactly.
@@ -8225,7 +8282,7 @@ void install_official_look(int which, const std::string& retail_disc, const std:
     if (g_official_busy >= 0) return;
     g_official_busy = which; g_official_progress = 0; g_official_message[which].clear();
   }
-#ifndef _WIN32
+#if !defined(_WIN32) && !defined(__APPLE__)
   (void)retail_disc; (void)xdelta_tool; (void)mods_folder;
   official_status(which, "Installing from Settings is Windows only for now.");
   std::lock_guard<std::mutex> lock(g_official_mutex); g_official_busy = -1;
@@ -8244,7 +8301,7 @@ void install_official_look(int which, const std::string& retail_disc, const std:
 namespace testing {
 bool apply_look_patch(const std::string& tool, const std::string& source, const std::string& patch,
                      const std::string& output, std::string* error) {
-#ifdef _WIN32
+#if defined(_WIN32) || defined(__APPLE__)
   return run_xdelta(fs::u8path(tool), fs::u8path(source), fs::u8path(patch), fs::u8path(output), error);
 #else
   (void)tool; (void)source; (void)patch; (void)output;

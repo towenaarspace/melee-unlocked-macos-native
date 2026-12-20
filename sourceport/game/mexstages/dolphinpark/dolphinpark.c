@@ -131,7 +131,7 @@ static void dp_background_frame(Ground_GObj* gobj)
     }
     if (bv->aobj != NULL) {
         HSD_AObjReqAnim(bv->aobj, lbGetJObjCurrFrame(Ground_801C3FA4(Ground_GetMapGObj(5), 0)));
-        HSD_AObjInterpretAnim(bv->aobj, (void*) (mu_uptr) bv->sound, dp_jetski_volume);
+        HSD_AObjInterpretAnim(bv->aobj, (void*) MU_Z(bv->sound), dp_jetski_volume);
     }
     lb_800115F4();
 }

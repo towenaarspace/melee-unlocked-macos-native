@@ -177,6 +177,11 @@ std::vector<std::filesystem::path> find_roots(const std::filesystem::path& base)
   std::vector<std::filesystem::path> out;
   std::error_code ec;
   if (auto dolphin = find_root(base); !dolphin.empty()) out.push_back(dolphin);
+  // Portable Dolphin installs keep Load under User. A linked User folder
+  // can point back to the existing pack, so avoid indexing it twice.
+  if (auto user = find_root(base / "User"); !user.empty() &&
+      (out.empty() || !std::filesystem::equivalent(out.front(), user, ec)))
+    out.push_back(user);
   std::filesystem::path plain = base / "TexturePacks";
   if (std::filesystem::is_directory(plain, ec)) out.push_back(plain);
   return out;

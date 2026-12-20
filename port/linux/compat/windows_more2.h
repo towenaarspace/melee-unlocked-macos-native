@@ -42,8 +42,14 @@ USHORT RtlCaptureStackBackTrace(ULONG skip, ULONG count, void** frames, ULONG* h
 // Cycles this thread has run, in TSC units like Windows (CPU time scaled by the measured TSC rate).
 BOOL QueryThreadCycleTime(HANDLE thread, ULONG64* cycles);
 
-// MSVC's CPU feature intrinsics (x86 only: the Apple Silicon launcher has none).
-#if defined(__x86_64__) || defined(__i386__)
+// MSVC's CPU feature intrinsics.
+#if defined(__aarch64__)
+// No x86 features to report on Apple silicon: every leaf reads as zero.
+inline void __cpuid(int r[4], int) { r[0] = r[1] = r[2] = r[3] = 0; }
+inline void __cpuidex(int r[4], int, int) { r[0] = r[1] = r[2] = r[3] = 0; }
+inline unsigned long long linux_xgetbv(unsigned) {
+  return 0;
+#else
 #include <cpuid.h>
 #undef __cpuid
 inline void __cpuid(int r[4], int leaf) { __cpuid_count((unsigned)leaf, 0u, r[0], r[1], r[2], r[3]); }
@@ -51,6 +57,7 @@ inline unsigned long long linux_xgetbv(unsigned index) {
   unsigned lo, hi;
   __asm__ volatile("xgetbv" : "=a"(lo), "=d"(hi) : "c"(index));
   return ((unsigned long long)hi << 32) | lo;
+#endif
 }
 #ifdef __APPLE__
 #ifdef _xgetbv
@@ -58,7 +65,6 @@ inline unsigned long long linux_xgetbv(unsigned index) {
 #endif
 #endif
 #define _xgetbv linux_xgetbv
-#endif
 #ifdef __APPLE__
 inline int _putenv_s(const char* name, const char* value) {
   if (!name || !value) return EINVAL;

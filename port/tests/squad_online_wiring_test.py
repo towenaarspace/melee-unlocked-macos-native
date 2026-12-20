@@ -31,14 +31,14 @@ class SquadOnlineWiring(unittest.TestCase):
         menu = read(GAME / 'include/mu_online_menu.h')
         rows = menu.split('mu_online_top_rows[] = {', 1)[1].split('};', 1)[0]
         self.assertLess(rows.index('MU_SLP_MODE_UNRANKED'), rows.index('MU_SLP_OPT_SQUAD'))
-        self.assertLess(rows.index('MU_SLP_OPT_SLIPPI'), rows.index('MU_SLP_OPT_SQUAD'))
+        self.assertLess(rows.index('MU_SLP_OPT_FRIENDS'), rows.index('MU_SLP_OPT_SQUAD'))
         self.assertNotIn('SQUAD', without_squad(menu))
         for name in ['shim/mu_slippi_menu.c', 'shim/mu_slippi_css.c', 'shim/mu_slippi_sss.c',
                      'shim/mu_menu_label.c', 'include/mu_native.h']:
             text = read(GAME / name)
             self.assertIn(CREDIT, text)
             self.assertNotRegex(without_squad(text), r'gmSquad|MU_SLP_OPT_SQUAD|mu_baked_squad|mu_squad')
-        self.assertIn('Squad Strike by Chris (x9x9x9x9x9) - idea: Tyler', read(GAME / 'shim/mu_slippi_css.c'))
+        self.assertIn('Squad Strike by Chris x9x9x9x9x9. Idea by Tyler', read(GAME / 'shim/mu_slippi_css.c'))
         self.assertIn('gmSquad_OnlineChosen()) slp.mode = MU_SLP_MODE_UNRANKED', read(GAME / 'shim/mu_slippi_menu.c'))
 
     @NEEDS_DECOMP
@@ -52,7 +52,7 @@ class SquadOnlineWiring(unittest.TestCase):
         build = function(net, 'NetplayClient::SendBuild')
         self.assertIn('caps = yougame::squad::caps(caps, 1, squad_search_.load());', build)
         self.assertIn('if (squad_friend_room_) caps |= MU_SQUAD_FRIEND_CAP;', build)
-        self.assertNotIn('squad', without_squad(build))
+        self.assertNotRegex(without_squad(build), r'yougame::squad|squad_(search|friend_room|advertised|refused)_')
         self.assertLess(build.index('*p << caps;'), build.index('for (char ch : rules_digest)'))
         self.assertLess(build.index('for (char ch : rules_digest)'), build.index('const uint32_t shield'))
         selections = function(net, 'NetplayClient::SetMatchSelections')
@@ -62,9 +62,10 @@ class SquadOnlineWiring(unittest.TestCase):
         sender = function(net, 'NetplayClient::Send')
         self.assertIn('ENET_PACKET_FLAG_RELIABLE', sender)
         self.assertIn('uint8_t channel = 0;', sender)
-        self.assertNotIn('NP_MSG_MU_SQUAD', sender)  # same reliable channel as 0x82
+        self.assertNotIn('NP_MSG_MU_SQUAD', sender.split('enet_packet_create(')[0])  # same reliable channel as 0x82
         self.assertIn('NP_MSG_MU_SQUAD = 0xE3', source('port/runtime/hle/slippi_net.h'))
         self.assertNotIn('NP_MSG_MU_SQUAD', without_squad(source('port/runtime/hle/slippi_net.h')))
+        self.assertIn('mid == NP_MSG_MU_ARENA ? (uint8_t)NP_MSG_MU_SQUAD', sender)
 
     def test_decision_is_at_ordered_selections_with_no_timeout_fallback(self):
         net = source('port/runtime/hle/slippi_net.cpp')
@@ -162,7 +163,7 @@ class SquadOnlineWiring(unittest.TestCase):
                 exe = work / ('on' if enabled else 'off')
                 flags = ['-DMU_SQUAD=1', '-fsanitize=address,undefined', '-fno-omit-frame-pointer'] if enabled else []
                 run([cxx, '-std=c++17', '-Wall', '-Wextra', '-Werror', *flags,
-                     '-I', str(ROOT / 'port/runtime/hle'), '-I', str(ROOT / 'port/third_party'),
+                     '-I', str(ROOT / 'port/runtime/hle'), '-isystem', str(ROOT / 'port/third_party'),
                      str(ROOT / 'port/tests/squad_online_test.cpp'), '-o', str(exe)])
                 self.assertIn('PASS', run([str(exe)]))
             c = work / 'wire.c'
@@ -198,14 +199,14 @@ int main(void) {
                 depth += (net[end] == '{') - (net[end] == '}')
                 end += 1
             return net[begin:end].replace('NetplayClient::', 'Capture::') + '\n'
-        packet = net[net.index('void Packet::append'):net.index('// ---------------------------------------------------------------- user')]
+        packet = net[net.index('void Packet::append'):net.index('// Tests only (MELEE_TEST_MM_HOST=')]
         methods = 'namespace slippi {\n' + packet + '}\n'
         for name in ['SenderPort', 'WriteSelections', 'ReadSelections', 'SendBuild', 'SetMatchSelections',
                      'SetSquadSelection', 'SquadFriendRefuse', 'CancelSquad', 'RefuseSquad', 'SquadPeerDisconnect', 'SquadSetup']:
             methods += method(name)
         selections = net[net.index('case NP_MSG_SLIPPI_MATCH_SELECTIONS:'):net.index('case NP_MSG_SLIPPI_CHAT_MESSAGE:')]
         lineup = net[net.index('case NP_MSG_MU_SQUAD:'):net.index('#endif\n    case NP_MSG_MU_BUILD:')]
-        build = net[net.index('case NP_MSG_MU_BUILD:'):net.index('case NP_MSG_MU_EARLY_PAD:')]
+        build = net[net.index('case NP_MSG_MU_BUILD:'):net.index('case NP_MSG_MU_VOICE:')]
         for name in ['squad_costume_refusal', 'squad_standards', 'squad_console_forget', 'squad_command']:
             methods += function(source('port/runtime/hle/slippi_online.cpp'), name)
         # Based on Squad Strike by Chris (x9x9x9x9x9), https://github.com/x9x9x9x9x9/squad-strike v1.0.0, used with the author's permission (11-03-2026)
@@ -232,7 +233,7 @@ int main(void) {
                 run([cxx, *hook, '-std=c++17', '-Wall', '-Wextra', '-Werror', '-DMU_SQUAD=1',
                      '-fsanitize=address,undefined', '-fno-omit-frame-pointer',
                      '-I', str(work), '-I', str(ROOT / 'port/runtime/hle'),
-                     '-I', str(ROOT / 'port/runtime/host'), '-I', str(ROOT / 'port/third_party'),
+                     '-I', str(ROOT / 'port/runtime/host'), '-isystem', str(ROOT / 'port/third_party'),
                      str(ROOT / 'port/tests/squad_transport_fixture.cpp'), '-o', str(exe)])
                 self.assertIn('PASS', run([str(exe)]))
 
@@ -316,7 +317,7 @@ int main(void) {
                 '\n'.join(function(online, name) for name in names))
             agent_state = css[css.index('/* Online row: the lineup the last'):css.index('static void mnCharSel_SquadReset')]
             agent_css = css[css.index("/* The online row's picks, logged when they change"):
-                            css.index('/* Runs at the top of mnCharSel_Scene_OnFrame')]
+                            css.index('static void squad_falcon_frame(')]
             (work / 'mu_squad_agent_css_fixture.h').write_text(agent_state + agent_css)
             exe = work / 'game'
             run([cc, '-std=c11', '-Wall', '-Wextra', '-Wno-unused-function', '-DMU_SQUAD=1',
@@ -424,14 +425,14 @@ int main(void) {
                     targets.append(target)
         self.assertEqual(set(targets), {'runtime', 'runtime_ns', 'full_runtime'})
         mac = source('port/mac/build_full.py')
-        self.assertIn("os.environ.get('MELEE_SQUAD_STRIKE', 'OFF')", mac)
+        self.assertIn("os.environ.get('MELEE_SQUAD_STRIKE', 'ON')", mac)
         self.assertIn("if args.squad_strike:\n        cpp += ['-DMU_SQUAD=1']", mac)
         self.assertIn("if args.squad_strike and source.suffix == '.mm':", mac)
-        self.assertLess(mac.index("if source.name == 'embed_mac.mm':"),
+        self.assertLess(mac.index("if source.name in ('embed_mac.mm', 'mac_desktop.mm'):"),
                         mac.index("if args.squad_strike and source.suffix == '.mm':"))
         self.assertIn("else cflags if source.suffix == '.c' else cpp", mac)
-        # Squad hosts build in their own directory and say so in the manifest.
-        self.assertIn("('-squad' if squad else '')", mac)
+        # Hosts without Squad build in their own directory and say so in the manifest.
+        self.assertIn("('' if squad else '-nosquad')", mac)
         self.assertIn("BUILD = build_dir(args.agent_test_hook, args.squad_strike)", mac)
         self.assertIn("'squad_strike':args.squad_strike,", mac)
         with tempfile.TemporaryDirectory(prefix='squad-cmake-') as directory:
@@ -544,7 +545,9 @@ endforeach()
                         branch.index('g_forced_error = "Match cancelled: connection lost.";'))
         self.assertIn('squad: connection lost before the first frame, match cancelled', branch)
         self.assertNotIn('Match cancelled', without_squad(prep))
-        self.assertRegex(without_squad(prep), r'\} else \{\s*cleanup_connection\(\);\s*prepare_online_match_state\(q\);')
+        normal = without_squad(prep).split('const bool opponent_left =', 1)[1]
+        self.assertLess(normal.index('cleanup_connection();'), normal.index('if (opponent_left)'))
+        self.assertLess(normal.index('g_unranked_opponent_left = true;'), normal.index('prepare_online_match_state(q);'))
         # Game: the CSS exit and the splash go back to the CSS (which restores the lineup) while
         # the host does not report the connection, before any splash, preload or VS start.
         menu = source('sourceport/game/shim/mu_slippi_menu.c')
@@ -733,7 +736,7 @@ enum { MU_SLP_MODE_RANKED, MU_SLP_MODE_UNRANKED, MU_SLP_MODE_DIRECT,
 #ifdef MELEE_DOUBLES
  , MU_SLP_OPT_DOUBLES
 #endif
- };
+ , MU_SLP_OPT_PLUGIN0 = 32 };
 #include "mu_online_menu.h"
 #ifdef MELEE_DOUBLES
 #define DBL 1
@@ -745,21 +748,22 @@ int main(void) {
   tournament_offered=tourney;
   assert(mu_online_menu_option(1,0,0)==MU_SLP_MODE_RANKED);
   assert(mu_online_menu_option(1,0,1)==MU_SLP_MODE_UNRANKED);
-  assert(mu_online_menu_row(1,0,MU_SLP_OPT_FRIENDS)==2);
-  assert(mu_online_menu_row(1,0,MU_SLP_OPT_SLIPPI)==3+DBL+tourney);
-  if(tourney) assert(mu_online_menu_row(1,0,MU_SLP_OPT_TOURNAMENT)==3+DBL);
+  assert(mu_online_menu_row(1,0,MU_SLP_OPT_FRIENDS)==2+DBL);
+  assert(mu_online_menu_option(1,0,2+DBL)==MU_SLP_OPT_FRIENDS);
 #ifdef MELEE_DOUBLES
-  assert(mu_online_menu_option(1,0,3)==MU_SLP_OPT_DOUBLES);
+  assert(mu_online_menu_option(1,0,2)==MU_SLP_OPT_DOUBLES);
 #endif
+  int next=3+DBL;
 #if MU_SQUAD && !defined(MU_NO_SLIPPI)
-  /* Its own option: the last row opens Squad Strike, never a second Doubles. */
-  assert(mu_online_menu_option(1,0,4+DBL+tourney)==MU_SLP_OPT_SQUAD);
-  assert(mu_online_menu_row(1,0,MU_SLP_OPT_SQUAD)==4+DBL+tourney);
-  assert(mu_online_menu_count(1,0)==5+DBL+tourney);
-#else
-  assert(mu_online_menu_count(1,0)==4+DBL+tourney);
+  assert(mu_online_menu_option(1,0,next)==MU_SLP_OPT_SQUAD);
+  assert(mu_online_menu_row(1,0,MU_SLP_OPT_SQUAD)==next);
+  ++next;
 #endif
-  for(int row=0;row<3;++row) assert(mu_online_menu_option(1,1,row)==row+2);
+  assert(mu_online_menu_count(1,0)==next+tourney);
+  assert(mu_online_menu_option(1,0,next)==(tourney ? MU_SLP_OPT_TOURNAMENT : -1));
+  int sub[]={MU_SLP_MODE_DIRECT,MU_SLP_MODE_UNRANKED,MU_SLP_MODE_TEAMS,MU_SLP_MODE_PARTY};
+  assert(mu_online_menu_count(1,1)==4);
+  for(int row=0;row<4;++row) assert(mu_online_menu_option(1,1,row)==sub[row]);
   for(int row=0;row<8;++row) assert(mu_online_menu_option(0,0,row)==row);
  }
  return 0;

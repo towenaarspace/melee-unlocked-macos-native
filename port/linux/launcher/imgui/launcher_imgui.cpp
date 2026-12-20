@@ -284,6 +284,24 @@ void page_play() {
   ImGui::SameLine();
   // .slpz: the same replay 8 to 12 times smaller; the game compresses earlier sessions' replays as it starts.
   if (ImGui::Checkbox("Keep replays compressed (.slpz)", &o.compress_replays)) core::settings::set_options(o);
+  ImGui::SameLine();
+  // Lunar Melee: each finished match's replay, and earlier ones Lunar lacks (core::lunar).
+  if (bool lunar = core::lunar::auto_upload(); ImGui::Checkbox("Upload to Lunar Melee", &lunar)) core::lunar::set_auto_upload(lunar);
+  if (const std::string ls = core::lunar::status(); !ls.empty()) ImGui::TextDisabled("%s", ls.c_str());
+  {
+    // The player's own upload key, from their lunarmelee.com Account page (Uploads). Empty + Save removes it.
+    static char key[260];
+    ImGui::SetNextItemWidth(260);
+    const bool enter = ImGui::InputTextWithHint("##lunar-key", core::lunar::has_key() ? "Upload key saved" : "Lunar upload key (lunar_up_...)",
+                                                key, sizeof key, ImGuiInputTextFlags_Password | ImGuiInputTextFlags_EnterReturnsTrue);
+    ImGui::SameLine();
+    if (ImGui::Button("Save key") || enter) {
+      if (core::lunar::set_key(key)) key[0] = 0;
+      else core::status::set("That is not a Lunar Melee upload key: it starts with lunar_up_.");
+    }
+    ImGui::SameLine();
+    ImGui::TextDisabled("%s", core::lunar::key_page());
+  }
   {
     static char folder[1024] = "";
     static bool filled = false;
@@ -359,7 +377,7 @@ void page_replays() {
     ImGui::TableSetupColumn("Players");
     ImGui::TableSetupColumn("Stage", ImGuiTableColumnFlags_WidthFixed, 170);
     ImGui::TableSetupColumn("Length", ImGuiTableColumnFlags_WidthFixed, 70);
-    ImGui::TableSetupColumn("", ImGuiTableColumnFlags_WidthFixed, 150);
+    ImGui::TableSetupColumn("", ImGuiTableColumnFlags_WidthFixed, 220);
     ImGui::TableHeadersRow();
     for (const auto& row : rows) {
       ImGui::TableNextRow();
@@ -375,6 +393,17 @@ void page_replays() {
       if (ImGui::SmallButton("Watch")) core::replays::start(row.path);
       ImGui::SameLine();
       if (ImGui::SmallButton(core::replays::queued(row.path) ? "Unqueue" : "Queue")) core::replays::toggle_queue(row.path);
+      ImGui::SameLine();
+      switch (core::lunar::state(row.path)) {
+        case core::lunar::State::Sent: case core::lunar::State::InLunar: ImGui::TextDisabled("In Lunar"); break;
+        case core::lunar::State::Uploading: ImGui::TextDisabled("Uploading"); break;
+        case core::lunar::State::Queued:   // paused by Lunar (403, 404, ...): sending one by hand asks again now
+          if (!core::lunar::paused()) { ImGui::TextDisabled("Uploading"); break; }
+          if (ImGui::SmallButton("Upload")) core::lunar::upload(row.path);
+          break;
+        default:
+          if (!core::lunar::auto_upload() && ImGui::SmallButton("Upload")) core::lunar::upload(row.path);
+      }
       ImGui::PopID();
     }
     ImGui::EndTable();

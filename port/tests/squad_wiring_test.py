@@ -79,14 +79,23 @@ def production_fixture():
              'gmSquad_HoldRespawn', 'squad_retint', 'swap_in', 'gmSquad_OnVsFrame']
     budget_state = source[source.index('static u32 s_allm_budget;'):source.index('u32 mu_squad_main_heap')]
     budget_type = re.search(r'typedef struct SquadFileBudget \{.*?} SquadFileBudget;', source, re.S).group()
-    defines += '\n' + '\n'.join(x for x in read(ROOT / 'port/runtime/abi/mu_squad_wire.h').splitlines() if x.startswith(('#define MU_SQUAD_ONLINE_', '#define MU_SQUAD_COMMAND ', '#define MU_SQUAD_OP_REPLAY_MATCH ', '#define MU_SQUAD_LINEUP ')))
+    defines += r"""
+#include <mu_squad_replay_wire.h>
+#define MU_TE2_SQUAD_STAGE_EXP 0x4000000u
+enum { CKind_Captain = 0, St_Kind_PStadium = 3 };
+static unsigned mu_game_options2(void) { return 0; }
+static int grStageExp_PendingFrozenPick(void) { return 0; }
+static int mu_squad_falcon_local(void) { return 0; }
+static int mu_squad_falcon_selected(int port) { (void)port; return 0; }
+static void mu_squad_falcon_replay_setup(unsigned mask) { (void)mask; }
+"""
     return defines + '\n' + member + '\n' + state + budget_state + budget_type + '\n' + '\n'.join(function(source, x) for x in names)
 
 
 class SquadWiring(unittest.TestCase):
-    def test_one_default_off_switch_removes_translation_units(self):
+    def test_default_on_switch_removes_translation_units(self):
         cmake = read(GAME / 'CMakeLists.txt')
-        self.assertIn('option(MELEE_SQUAD_STRIKE "Build Squad Strike for offline VS and Friends" OFF)', cmake)
+        self.assertRegex(cmake, r'option\(MELEE_SQUAD_STRIKE "[^"]+" ON\)')
         self.assertIn('target_compile_definitions(game_flags INTERFACE MU_SQUAD=1)', cmake)
         for name in ['mu_squad.c', 'mu_squad_css.c']:
             self.assertIn('list(REMOVE_ITEM SHIM_SOURCES "${CMAKE_CURRENT_SOURCE_DIR}/shim/' + name + '")', cmake)
@@ -163,7 +172,9 @@ class SquadWiring(unittest.TestCase):
         self.assertIn('if (gmSquad_Live()) acc ^= (u32) fp->kind;', current)
         # Frozen from yg-build-50m's function, including expression order. Avoid
         # a mutable HEAD baseline and lazy network fetches in partial clones.
-        self.assertEqual(hashlib.sha256(without_squad(current).encode()).hexdigest(),
+        self.assertIn('for (i = 0; i < online_ports(); i++)', current)
+        four_ports = without_squad(current).replace('i < online_ports()', 'i < 4')
+        self.assertEqual(hashlib.sha256(four_ports.encode()).hexdigest(),
                          '2ce73b7096b1c8be9da92b169d297d493ce9f8ad3bed9ded8a6f4d134ccdafb0')
         self.assertNotIn('gmSquad', without_squad(source))
 
@@ -277,7 +288,7 @@ class SquadWiring(unittest.TestCase):
                  'squad_free_hand', 'squad_coin_key', 'squad_fill_on_drop', 'squad_hovered',
                  'squad_on_random', 'squad_icon_of', 'squad_place_coin', 'squad_rival_at', 'squad_random_pick', 'squad_xy',
                  'squad_b_track', 'squad_fill_buttons']
-        fixture = function(engine, 'gmSquad_Count') + function(engine, 'gmSquad_Clear') + function(engine, 'gmSquad_Lineup')
+        fixture = '#define CSS_NONE 0x19\n' + function(engine, 'gmSquad_Count') + function(engine, 'gmSquad_Clear') + function(engine, 'gmSquad_Lineup')
         fixture += ''.join(function(css, name) for name in names)
         with tempfile.TemporaryDirectory(prefix='squad-pick4-', dir=os.environ.get('TMPDIR')) as directory:
             temp = Path(directory)
@@ -315,7 +326,7 @@ class SquadWiring(unittest.TestCase):
             (temp / 'mu_squad_css_fixture.h').write_text(
                 function(css, 'squad_xy') + function(css, 'squad_b_track') + function(css, 'squad_fill_buttons') +
                 function(css, 'squad_buttons') + function(css, 'mnCharSel_SquadJoin'))
-            build = subprocess.run([cc, '-std=c11', '-Wall', '-Wextra', '-Wno-unused-function',
+            build = subprocess.run([cc, '-std=c11', '-Wall', '-Wextra', '-Wno-unused-function', '-DMU_SQUAD=1',
                                     '-I', directory, '-I', str(ROOT / 'port/runtime/abi'), str(GAME / 'tests/squad_lineup.c'), '-o', str(temp / 'test')],
                                    capture_output=True, text=True)
             self.assertEqual(build.returncode, 0, build.stdout + build.stderr)

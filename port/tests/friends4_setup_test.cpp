@@ -77,7 +77,18 @@ int main() {
   f = setup_frame(); f["seats"][0]["team"] = 1;
   CHECK(!plan(setup_of(f), "human-a").ok);                         // a team with teams off
   f = setup_frame(true); f["seats"][2]["team"] = 1;
-  CHECK(!plan(setup_of(f), "human-a").ok);                         // teams with one team
+  {
+    // Teams with one team (all red): dealt into two teams from the seed, the same on every machine.
+    const auto one = plan(setup_of(f), "human-a"), again = plan(setup_of(f), "human-a");
+    CHECK(one.ok);
+    int counts[2] = {};
+    for (int i = 0; i < one.ports; ++i) {
+      CHECK(one.port[i].pick.team == 0 || one.port[i].pick.team == 1);
+      if (one.port[i].pick.team == 0 || one.port[i].pick.team == 1) ++counts[one.port[i].pick.team];
+      CHECK(one.port[i].pick.team == again.port[i].pick.team);
+    }
+    CHECK(counts[0] >= 1 && counts[1] >= 1);
+  }
   CHECK(plan(setup_of(setup_frame(true)), "human-a").ok);
   // Digests: the setup's for this seat must be this game's (when both exist).
   f = setup_frame(); f["seats"][0]["settingsDigest"] = "set1"; f["seats"][0]["cardDigest"] = "card1";

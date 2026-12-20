@@ -2,10 +2,12 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #pragma once
 #include <algorithm>
+#include <array>
 #include <cstdint>
 #include <cstring>
 #include <mutex>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace yougame::udp {
@@ -132,6 +134,24 @@ inline bool probe(const uint8_t* data, size_t size, Probe& out) {
   std::memcpy(&out.token, data + 5, 8);
   return true;
 }
+// What ENet answers for the punch once it has the socket (PunchReplies): the other side may still miss our ack.
+struct PunchReply { Endpoint to; uint64_t theirs, mine; uint8_t player; };
+inline std::array<uint8_t, 14> probe_bytes(uint8_t type, uint64_t token, uint8_t player) {
+  std::array<uint8_t, 14> p{'Y', 'G', 'P', '2', type};
+  std::memcpy(p.data() + 5, &token, 8);
+  p[13] = player;
+  return p;
+}
+// From the punch (yougame_link.cpp) to the match's ENet host (slippi_net.cpp), once.
+class PunchReplies {
+ public:
+  void set(std::vector<PunchReply> r) { std::lock_guard<std::mutex> lock(mutex_); replies_ = std::move(r); }
+  std::vector<PunchReply> take() { std::lock_guard<std::mutex> lock(mutex_); return std::exchange(replies_, {}); }
+ private:
+  std::mutex mutex_;
+  std::vector<PunchReply> replies_;
+};
+inline PunchReplies punch_replies;
 // A solicited STUN response still needs its complete header, matching transaction,
 // exact message length and bounded/padded attributes before any attribute reads.
 inline bool stun_reply(const uint8_t* data, size_t size, const uint8_t* request, std::string& out) {

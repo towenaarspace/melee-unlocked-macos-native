@@ -20,12 +20,21 @@
 #include "updater.h"
 #include "launcher_yougame.h"
 #include "launcher_room.h"
+#ifdef __APPLE__
+#include "../../../mac/mac_desktop.h"
+#include "../../../mac/sign_out.h"
+#include <cerrno>
+#endif
 #include "launcher_beta.h"
 #include "launcher_engine.h"
 #include "disc_rvz.h"
 #include "launcher_melee_assets.h"
-#include "mac_platform.h"
-#include "mac_game_bridge.h"
+#ifdef __APPLE__
+// The Mac app: this launcher is the bundle's main program and the game (MeleeUnlocked) sits beside it in
+// Contents/MacOS; Sys, SysPlayback and the game library are in Contents/Resources; everything the launcher writes
+// goes to ~/Library/Application Support/Melee Unlocked (the bundle stays as it was signed).
+#include "../../../mac/platform_paths.h"
+#endif
 #include <sys/stat.h>
 #include <fcntl.h>
 #include <spawn.h>
@@ -80,6 +89,9 @@ bool g_save_replays = true;
 bool g_compress_replays = false;  // launcher.ini compressreplays=1: the game keeps earlier replays as .slpz
 bool g_yg_extension = false;      // launcher.ini ygextension=1: explicitly opt into the YouGame extension
 bool g_lobby_beta = false;        // launcher.ini lobbybeta=1: "Beta: new lobby system" (launcher_beta.h, owner 12-04)
+#ifdef __APPLE__
+bool g_lobby_beta_chosen = false; // preserve an explicit opt-out as lobbybeta=0
+#endif
 bool g_sb_downloads = false;      // launcher.ini sbdownloads=1: Stage Builder "Opponent stages" (as the Windows launcher)
 bool g_restart_self = false;      // the beta switch changed: start this launcher again on the way out
 std::string g_replay_folder;      // launcher.ini replaydir=: where replays are saved; empty = <g_dir>/Replays
@@ -108,20 +120,37 @@ void status(const std::string& s) {
 }
 std::string status_text() { std::lock_guard<std::mutex> lock(g_status_mutex); return g_status; }
 
-std::string exe_dir() {
 #ifdef __APPLE__
-  return mac_platform::data_dir();
-#endif
+std::string exe_dir() {   // on the Mac: where the launcher writes (settings, logs, replays, mods)
+  const char* home = std::getenv("HOME");
+  const fs::path dir = fs::path(home && *home ? home : "/tmp") / "Library/Application Support/Melee Unlocked";
+  std::error_code ec;
+  fs::create_directories(dir, ec);
+  return dir.string();
+}
+#else
+std::string exe_dir() {
   std::error_code ec;
   const fs::path self = fs::read_symlink("/proc/self/exe", ec);
   return ec ? fs::current_path().string() : self.parent_path().string();
 }
+#endif
 std::string ini_path() { return g_dir + "/launcher.ini"; }
+// Where the game leaves its own files (melee_port.log, melee_port_crash.txt): its working folder. On the Mac
+// that is the --user-dir the launcher gives it (full_launch.h moves there), User/Slippi under this folder;
+// on Linux it is this folder. The crash offer and the report look here, so a Mac crash is found and sent.
+std::string game_files_dir() {
+#ifdef __APPLE__
+  return g_dir + "/User/Slippi";
+#else
+  return g_dir;
+#endif
+}
 bool file_exists(const std::string& p) { std::error_code ec; return fs::is_regular_file(p, ec); }
 // The game is built for AVX2. A processor without it (older than Intel Haswell or AMD Ryzen) stopped
 // on its first instruction with code 132, so it gets the compatibility build beside it instead.
-#ifdef __APPLE__
-bool cpu_has_avx2() { return true; }   // Rosetta advertises AVX2 to the game (ROSETTA_ADVERTISE_AVX=1 at start)
+#if defined(__aarch64__)
+bool cpu_has_avx2() { return false; }   // Apple silicon runs its own native game
 #else
 bool cpu_has_avx2() { __builtin_cpu_init(); return __builtin_cpu_supports("avx2") && __builtin_cpu_supports("fma"); }
 #endif
@@ -133,19 +162,25 @@ bool safe_version_folder(const std::string& s) {
   return true;
 }
 // The release Play starts: this folder, or Versions/<activeversion> picked in Choose version.
-#ifdef __APPLE__
-std::string active_dir() { return mac_platform::game_resources(); }   // the Mac game's Sys/ and melee_game.so
-std::string game_exe() { return mac_platform::game_exe(); }
-#else
 std::string active_dir() { return g_active_version.empty() ? g_dir : g_dir + "/Versions/" + g_active_version; }
+// Where the release's read-only files are: the Mac bundle's Resources for this version, else its folder.
+std::string release_dir() {
+#ifdef __APPLE__
+  if (g_active_version.empty()) return mac_host::resources().string();
+#endif
+  return active_dir();
+}
 std::string game_exe() {
+#ifdef __APPLE__
+  // The game program beside this launcher; a universal app picks its own slice when it starts.
+  if (g_active_version.empty()) return (mac_host::executable().parent_path() / "MeleeUnlocked").string();
+#endif
   // cpubuild=: Auto picks the compatibility build only on a processor without AVX2; the player can force either.
   const std::string dir = active_dir();
   const bool have_compat = file_exists(dir + "/melee_" "source_compat");
   const bool compat = have_compat && (g_cpu_build == launcher::CPU_COMPAT || (g_cpu_build == launcher::CPU_AUTO && !cpu_has_avx2()));
   return dir + (compat ? "/melee_" "source_compat" : "/melee_" "source");
 }
-#endif
 
 // Lines this launcher does not read (the Windows launcher's, a newer release's) are kept as they were and written
 // back on save, so launcher.ini round-trips between launchers, with the Windows key names.
@@ -184,6 +219,9 @@ void write_shared_iso(const std::string& iso) {
 void load_ini() {
   // Back to the defaults first, so loading twice (tests) reads only the file.
   g_iso.clear(); g_save_replays = true; g_compress_replays = false; g_yg_extension = false; g_lobby_beta = false;
+#ifdef __APPLE__
+  g_lobby_beta_chosen = false;
+#endif
   g_sb_downloads = false;
   g_replay_folder.clear(); g_replay_as_played = false; g_replay_sort = 0; g_replay_hide_short = false;
   g_skin_color = -1; g_skin_w = g_skin_h = 0;
@@ -199,6 +237,9 @@ void load_ini() {
     else if (line == "savereplays=0") g_save_replays = false;
     else if (line == "ygextension=0" || line == "ygextension=1") g_yg_extension = line.back() == '1';
     else if (line == launcher::beta::kIniLine) g_lobby_beta = launcher::beta::kShips;   // a build without the beta keeps it off
+#ifdef __APPLE__
+    else if (line == launcher::beta::kIniOff) { g_lobby_beta = false; g_lobby_beta_chosen = true; }
+#endif
     else if (line == "compressreplays=1") g_compress_replays = true;
     else if (line == "sbdownloads=1") g_sb_downloads = true;
     else if (line.rfind("replaydir=", 0) == 0) g_replay_folder = line.substr(10);
@@ -238,6 +279,9 @@ void load_ini() {
 }
 void save_ini() {
   std::ofstream f(ini_path(), std::ios::trunc);
+#ifdef __APPLE__
+  if (!f) { status("Could not open launcher settings for writing."); return; }
+#endif
   f << "iso=" << g_iso << "\n";
   f << "selectionlauncher=" << MELEE_PORT_VERSION << "\n";
   if (!g_active_version.empty()) f << "activeversion=" << g_active_version << "\n";
@@ -249,6 +293,9 @@ void save_ini() {
   if (!g_save_replays) f << "savereplays=0\n";
   if (g_yg_extension) f << "ygextension=1\n";
   if (g_lobby_beta) f << launcher::beta::kIniLine << "\n";
+#ifdef __APPLE__
+  else if (g_lobby_beta_chosen) f << launcher::beta::kIniOff << "\n";
+#endif
   if (g_compress_replays) f << "compressreplays=1\n";
   if (g_sb_downloads) f << "sbdownloads=1\n";
   if (!g_replay_folder.empty()) f << "replaydir=" << g_replay_folder << "\n";
@@ -263,6 +310,9 @@ void save_ini() {
   for (const std::string& line : g_ini_unknown) f << line << "\n";
   f << launcher::yougame::ini_lines();   // YouGame: the environment and the saved session
   f.close();
+#ifdef __APPLE__
+  if (!f) { status("Could not save launcher settings."); return; }
+#endif
   chmod(ini_path().c_str(), 0600);       // the session is in it: readable by this user only
   write_shared_iso(g_iso);
 }
@@ -275,9 +325,15 @@ bool verify_iso(const std::string& path, std::string* why) {
   if (std::string(hdr, 6) != "GALE01") { *why = "not a Melee NTSC disc (game id " + std::string(hdr, 6) + ")"; return false; }
   if (hdr[7] != 2) { *why = "Melee NTSC 1.0" + std::to_string((int)hdr[7]) + "; version 1.02 is required"; return false; }
   char tag[4]{}; f.seekg(0x200); f.read(tag, 4);
+#ifdef __APPLE__
+  if (!f) { *why = "too small to contain a disc header"; return false; }
+#endif
   if (!std::memcmp(tag, "NKIT", 4)) { *why = "an NKit image: restore it with NKit's Recover to ISO first"; return false; }
   f.seekg(0, std::ios::end);
   const auto size = (unsigned long long)f.tellg();
+#ifdef __APPLE__
+  if (!f || size == static_cast<unsigned long long>(-1)) { *why = "unreadable at the end of the file"; return false; }
+#endif
   if (size < 1000000000ull) { *why = "too small to be a full disc image (" + std::to_string(size / 1000000) + " MB)"; return false; }
   return true;
 }
@@ -336,16 +392,24 @@ std::string run_capture(const std::vector<std::string>& argv) {
 }
 void open_path(const std::string& path) {
 #ifdef __APPLE__
-  std::vector<char*> args{const_cast<char*>("/usr/bin/open"), const_cast<char*>(path.c_str()), nullptr};
-  pid_t opener; if (posix_spawn(&opener, args[0], nullptr, nullptr, args.data(), environ) == 0) std::thread([opener] { int s; waitpid(opener, &s, 0); }).detach();
-#else
-  std::vector<char*> args{const_cast<char*>("xdg-open"), const_cast<char*>(path.c_str()), nullptr};
-  pid_t pid; if (posix_spawnp(&pid, "xdg-open", nullptr, nullptr, args.data(), environ) == 0) std::thread([pid] { int s; waitpid(pid, &s, 0); }).detach();
+  mac_desktop::open(path);
+  return;
 #endif
+  const char* opener = "xdg-open";
+  std::vector<char*> args{const_cast<char*>(opener), const_cast<char*>(path.c_str()), nullptr};
+  pid_t pid; if (posix_spawnp(&pid, opener, nullptr, nullptr, args.data(), environ) == 0) std::thread([pid] { int s; waitpid(pid, &s, 0); }).detach();
 }
 
 // ---------------------------------------------------------------------------- the game process
 std::atomic<pid_t> g_game_pid{0};
+static std::wstring build_path(const std::string& path) {
+#ifdef __APPLE__
+  // Bundle and user folder names can contain multi-byte UTF-8 characters.
+  return fs::u8path(path).wstring();
+#else
+  return std::wstring(path.begin(), path.end());
+#endif
+}
 // Use the executable actually being started, including one-time YouGame restarts.
 LaunchBuild launch_build(const std::string& exe) {
   const std::filesystem::path path(exe);
@@ -357,8 +421,7 @@ LaunchBuild launch_build(const std::string& exe) {
       version.resize(version.size() - 7);
   }
 #ifdef __APPLE__
-  if (path == fs::path(mac_platform::game_exe()))
-    return {version, mac_platform::game_resources() + "/melee_game.so"};
+  if (path.filename() == "MeleeUnlocked") return {version, mac_host::game_library(path).string()};
 #endif
   return {version, (dir / (path.filename() == "melee_source_compat" ? "melee_game_compat.so" : "melee_game.so")).string()};
 }
@@ -384,26 +447,7 @@ std::string game_runnable(const std::string& exe) {
   return shown + " is not executable: unzip Melee Unlocked again with a tool that keeps file permissions, "
                  "or run chmod +x " + shown;
 }
-#ifdef __APPLE__
-// The Mac game (1.0.19) under YouGame searches Slippi's Unranked only in a vanilla session (--vanilla-only, the
-// one the YouGame app always starts): otherwise it never reads the granted Slippi sign-in and every Slippi row
-// says "Sign in to Slippi". Added unless the start loads mods or codes, which a vanilla session refuses.
-std::vector<std::string> mac_vanilla_args(const std::vector<std::string>& argv) {
-  for (const auto& a : argv)
-    if (a == "--vanilla-only" || a.rfind("--mod-", 0) == 0 || a == "--scan-mods" || a.rfind("--te-options", 0) == 0 ||
-        a == "--gecko-codes" || a == "--ram-translator" || a == "--replay" || a == "--playback")
-      return argv;
-  auto out = argv;
-  out.push_back("--vanilla-only");
-  return out;
-}
-#endif
-bool start_process(const std::vector<std::string>& argv_in) {
-#ifdef __APPLE__
-  const std::vector<std::string> argv = mac_vanilla_args(argv_in);
-#else
-  const std::vector<std::string>& argv = argv_in;
-#endif
+bool start_process(const std::vector<std::string>& argv, pid_t* foreground = nullptr) {
   if (const std::string why = game_runnable(argv[0]); !why.empty()) { status(why); return false; }
   std::vector<char*> args;
   for (const auto& a : argv) args.push_back(const_cast<char*>(a.c_str()));
@@ -413,8 +457,9 @@ bool start_process(const std::vector<std::string>& argv_in) {
   posix_spawn_file_actions_addchdir_np(&actions, g_dir.c_str());
   // The game's error output goes to melee_port.stderr.log beside it (sent with a crash report): the C
   // library and the graphics driver say there why they stopped the game, and the game's log cannot.
-  const std::string stderr_log = g_dir + "/melee_port.stderr.log";
-  posix_spawn_file_actions_addopen(&actions, 2, stderr_log.c_str(), O_WRONLY | O_CREAT | O_TRUNC, 0644);
+  { std::error_code ec; fs::create_directories(game_files_dir(), ec); }   // a first start: the game makes it only later
+  const std::string stderr_log = game_files_dir() + "/melee_port.stderr.log";
+  if (!foreground) posix_spawn_file_actions_addopen(&actions, 2, stderr_log.c_str(), O_WRONLY | O_CREAT | O_TRUNC, 0644);
   pid_t pid = 0;
   // The game's YouGame rows ask this launcher (launcher_yougame.h): its address and a launch token.
   std::vector<std::string> env_store;
@@ -439,9 +484,7 @@ bool start_process(const std::vector<std::string>& argv_in) {
                  yg_account.app ? "connected through the app" : "not connected yet");
   } else if (const std::string bridge = launcher::yougame::bridge_url(); !bridge.empty()) {
     const auto build = launch_build(argv[0]);
-    launcher::yougame::set_build(build.version,
-                                 std::wstring(argv[0].begin(), argv[0].end()),
-                                 std::wstring(build.library.begin(), build.library.end()));
+    launcher::yougame::set_build(build.version, build_path(argv[0]), build_path(build.library));
     env_store.push_back("YOUGAME_BRIDGE=" + bridge);
     env_store.push_back("YOUGAME_TOKEN=" + launcher::yougame::new_launch_token());
     env_store.push_back("MELEE_YOUGAME_LAUNCHER=1");
@@ -455,9 +498,8 @@ bool start_process(const std::vector<std::string>& argv_in) {
   // a Slippi Direct opponent's custom stage is never downloaded and the match is played on the plain stage.
   if (g_sb_downloads) env_store.push_back("MELEE_SB_DOWNLOADS=1");
 #ifdef __APPLE__
-  // The Mac game (1.0.19) opens Slippi's rows under YouGame only with a granted Slippi sign-in: exactly the file
-  // YOUGAME_SLIPPI_USER_JSON names (slippi_account.h app_sign_in), as the YouGame app passes it. Without it Slippi
-  // Unranked, Direct, Teams and Party answer with the back sound. The same account the launcher shows is granted.
+  // Fork: grant the launcher's Slippi sign-in to the game, exactly the file YOUGAME_SLIPPI_USER_JSON names
+  // (slippi_account.h app_sign_in), as the YouGame app passes it, so Slippi rows open under YouGame.
   if (const auto profile = ::slippi::account::resolve(fs::path(g_dir) / "User" / "Slippi")) {
     env_store.push_back("YOUGAME_SLIPPI_USER_JSON=" + profile.file.string());
     std::fprintf(stderr, "slippi: Slippi sign-in granted to the game (%s)\n", ::slippi::account::text(profile.data, "connectCode").c_str());
@@ -468,33 +510,31 @@ bool start_process(const std::vector<std::string>& argv_in) {
   std::vector<char*> env;
   for (auto& s : env_store) env.push_back(s.data());
   env.push_back(nullptr);
-#ifdef __APPLE__
-  // The Mac game reads the GameCube adapter only through this launcher (mac_game_bridge.h): with one plugged in,
-  // the launcher lets go of it and starts the game on its stdio channel, relaying YouGame to the bridge above.
-  if (mac_game_bridge::adapter_present()) {
-    posix_spawn_file_actions_destroy(&actions);
-    core::pad::set_active(false);
-    std::string bridge_url, bridge_token, why;
-    for (const auto& e : env_store) {
-      if (e.rfind("YOUGAME_BRIDGE=", 0) == 0) bridge_url = e.substr(15);
-      else if (e.rfind("YOUGAME_TOKEN=", 0) == 0) bridge_token = e.substr(14);
-    }
-    pid = mac_game_bridge::spawn(argv, env_store, g_dir, stderr_log, bridge_url, bridge_token, &why);
-    if (!pid) { status("The game could not be started: " + why); return false; }
-  } else
-#endif
-  {
   const int rc = posix_spawn(&pid, args[0], &actions, nullptr, args.data(), env.data());
   posix_spawn_file_actions_destroy(&actions);
   if (rc != 0) { status(std::string("The game could not be started: ") + std::strerror(rc)); return false; }
-  }
+  if (foreground) { *foreground = pid; return true; }
   g_launch_time = std::chrono::system_clock::now();
   g_game_pid.store(pid);
   g_game_done.store(false);
+#ifdef __APPLE__
+  // The party may have changed by the time this game exits. Only reset
+  // the handoff this particular child received.
+  const auto flag = std::find(argv.begin(), argv.end(), "--launcher-arena");
+  const std::string arena = flag != argv.end() && flag + 1 != argv.end() ? *(flag + 1) : std::string();
+  std::thread([pid, arena] {
+    int st = 0;
+    pid_t child;
+    do { child = waitpid(pid, &st, 0); } while (child < 0 && errno == EINTR);
+#else
   std::thread([pid] {
     int st = 0; waitpid(pid, &st, 0);
+#endif
     g_game_code.store(WIFEXITED(st) ? WEXITSTATUS(st) : 128 + WTERMSIG(st));
     g_game_pid.store(0);
+#ifdef __APPLE__
+    if (child == pid && !arena.empty()) launcher::room::game_ended(arena);
+#endif
     g_game_done.store(true);
   }).detach();
   return true;
@@ -513,14 +553,8 @@ std::string unsaved_replay_dir() {
 // The arguments every start passes (game_args on Windows).
 std::vector<std::string> base_args() {
   std::vector<std::string> a{game_exe(), "--iso", g_iso, "--threaded-renderer", "--settings-path", g_dir + "/port-settings.ini"};
-  if (file_exists(active_dir() + "/Sys/codehandler.bin")) {
-#ifdef __APPLE__
-    // The Mac game's own card (MeleeUnlocked.app keeps it at <data>/GC/CardA), so saves carry over.
-    const std::string card = g_dir + "/GC/CardA";
-#else
-    const std::string card = g_dir + "/User/GC/CardA";
-#endif
-    a.insert(a.end(), {"--sys-dir", active_dir() + "/Sys", "--user-dir", g_dir + "/User/Slippi", "--card-dir", card});
+  if (file_exists(release_dir() + "/Sys/codehandler.bin")) {
+    a.insert(a.end(), {"--sys-dir", release_dir() + "/Sys", "--user-dir", g_dir + "/User/Slippi", "--card-dir", g_dir + "/User/GC/CardA"});
     a.insert(a.end(), {"--replay-dir", g_save_replays ? replay_dir() : unsaved_replay_dir()});
   }
   a.insert(a.end(), {"--lobby-status-file", g_dir + "/lobby-game-status.json"});
@@ -530,12 +564,6 @@ bool check_ready() {
   if (core::game::running_anywhere(true)) { status("The game is already running."); return false; }   // also one this launcher did not start
   std::string why;
   if (g_iso.empty() || !verify_iso(g_iso, &why)) { status(g_iso.empty() ? "Choose your Melee NTSC 1.02 disc image first." : "That disc image is " + why + "."); return false; }
-#ifdef __APPLE__
-  if (!mac_platform::game_installed()) {
-    status("Melee Unlocked for Mac (MeleeUnlocked.app) is not installed. Put MeleeUnlocked.app in your Applications folder, then press Play again.");
-    return false;
-  }
-#endif
   if (!file_exists(game_exe())) { status("The game is missing from this folder: extract the whole release archive again."); return false; }
   return true;
 }
@@ -563,8 +591,8 @@ std::string yougame_restart_older(const launcher::yougame::Allowed& older, const
     return "Getting Melee Unlocked " + older.version + " for YouGame. Try again in a minute.";
   }
   // YouGame's own hashes, when it lists them, must be what was installed.
-  if ((!older.exe_sha256.empty() && launcher::yougame::file_sha256(std::wstring(exe.begin(), exe.end())) != older.exe_sha256) ||
-      (!older.game_sha256.empty() && launcher::yougame::file_sha256(std::wstring(lib.begin(), lib.end())) != older.game_sha256))
+  if ((!older.exe_sha256.empty() && launcher::yougame::file_sha256(build_path(exe)) != older.exe_sha256) ||
+      (!older.game_sha256.empty() && launcher::yougame::file_sha256(build_path(lib)) != older.game_sha256))
     return "Melee Unlocked " + older.version + " in the Versions folder is not the build YouGame uses.";
   std::lock_guard<std::mutex> lock(g_yg_restart_mutex);
   g_yg_restart_version = older.version;
@@ -701,8 +729,8 @@ ReplayStart replay_start(const fs::path& file, const std::vector<std::string>& e
   const auto info = launcher::replay::inspect(file);
   if (info.valid && info.stage_id > 85) { status("This replay was recorded with a mod (stage " + std::to_string(info.stage_id) + " is not in the standard game). It needs that mod to play."); return ReplayStart::Skipped; }
   auto a = base_args();
-  std::string sys = g_dir + "/SysPlayback";
-  if (!file_exists(sys + "/codehandler.bin")) sys = g_dir + "/Sys";
+  std::string sys = release_dir() + "/SysPlayback";
+  if (!file_exists(sys + "/codehandler.bin")) sys = release_dir() + "/Sys";
   a.insert(a.end(), {"--sys-dir", sys, "--replay", file.string()});
   if (g_replay_as_played && file_exists(fs::path(file).replace_extension(".trace").string())) a.push_back("--as-experienced");   // Game_X.trace, as the game writes it
   a.insert(a.end(), extra.begin(), extra.end());
@@ -753,8 +781,13 @@ VideoExport g_export;
 // ~/Videos/Melee Unlocked when the desktop has a Videos folder, else a Videos folder beside the replays.
 fs::path video_export_folder() {
   std::error_code ec;
-  if (const char* home = std::getenv("HOME"); home && *home && fs::is_directory(fs::path(home) / "Videos", ec))
-    return fs::path(home) / "Videos" / "Melee Unlocked";
+#ifdef __APPLE__
+  const char* videos = "Movies";   // the Mac's own videos folder
+#else
+  const char* videos = "Videos";
+#endif
+  if (const char* home = std::getenv("HOME"); home && *home && fs::is_directory(fs::path(home) / videos, ec))
+    return fs::path(home) / videos / "Melee Unlocked";
   return fs::u8path(replay_dir()) / "Videos";
 }
 
@@ -877,7 +910,18 @@ bool trash_file(const fs::path& file, std::string* why) {
   std::error_code ec;
   const fs::path abs = fs::absolute(file, ec);
 #ifdef __APPLE__
-  if (mac_trash(abs, why)) return true;
+  // The Mac's Trash as Finder does it (Put Back works). Test runs keep to their own HOME's .Trash instead, so a test
+  // never fills the owner's Trash.
+  if (!std::getenv("MELEE_LAUNCHER_TEST")) return mac_desktop::trash(abs.string(), why);
+  if (const char* home = std::getenv("HOME"); home && *home) {
+    const fs::path bin = fs::path(home) / ".Trash";
+    std::string name = abs.filename().string();
+    for (int n = 2; fs::exists(bin / name, ec); ++n) name = abs.stem().string() + " " + std::to_string(n) + abs.extension().string();
+    fs::rename(abs, bin / name, ec);
+    if (!ec) return true;
+  }
+  if (why) *why = "it could not be moved to the Trash";
+  return false;
 #endif
   {
     std::vector<char*> args{const_cast<char*>("gio"), const_cast<char*>("trash"), const_cast<char*>(abs.c_str()), nullptr};
@@ -1001,12 +1045,21 @@ void live_toggle() {
 
 // ---------------------------------------------------------------------------- crash reports
 // The same relay and zip as the Windows launcher's "Send logs".
+// The relay names the engine only for its exact names ("Source Port"): the Mac sends that, and says it is a Mac
+// in X-MU-Platform. Linux keeps its own header text.
+#ifdef __APPLE__
+constexpr const char* kReportPlatform = "X-MU-Platform: macos";
+constexpr const char* kReportEngine = "X-MU-Engine: Source Port";
+#else
+constexpr const char* kReportPlatform = "X-MU-Platform: linux";
+constexpr const char* kReportEngine = "X-MU-Engine: Source Port (Linux)";
+#endif
 constexpr const char* kCrashRelayUrl = "https://melee-crash-relay.firescribe-share-worker.workers.dev/report";
 std::atomic<bool> g_sending{false};
 std::string g_crash_offer;   // non-empty: a crash report is waiting for the player's answer
 bool crash_newer_than_launch() {
   std::error_code ec;
-  const auto path = fs::path(g_dir) / "melee_port_crash.txt";
+  const auto path = fs::path(game_files_dir()) / "melee_port_crash.txt";
   if (!fs::exists(path, ec)) return false;
   const auto t = fs::last_write_time(path, ec);
   const auto sys = std::chrono::time_point_cast<std::chrono::system_clock::duration>(t - fs::file_time_type::clock::now() + std::chrono::system_clock::now());
@@ -1032,7 +1085,7 @@ void send_report(const std::string& note) {
   if (g_sending.exchange(true)) return;
   // Beta: new lobby system: the note carries the mark (the relay posts it as text), the header says it too.
   std::thread([note = launcher::beta::mark_note(g_lobby_beta, note)] {
-    auto files = launcher::crash::collect(g_dir, g_dir);
+    auto files = launcher::crash::collect(game_files_dir(), g_dir);
     // A crash file from another version is an old crash, not this one: it went out with every later report
     // (a 0.9.12 crash sent as 1.0.2's). Its first line names the version it came from.
     std::string where;
@@ -1051,8 +1104,8 @@ void send_report(const std::string& note) {
     const std::string tmp = g_dir + "/melee_crash_report.zip";
     launcher::crash::save_report(tmp, (const char*)zip.data(), zip.size());
     const std::string answer = run_capture({"curl", "-sS", "-o", "/dev/null", "-w", "%{http_code}", "-X", "POST",
-        "-H", "Content-Type: application/zip", "-H", std::string("X-MU-Version: ") + MELEE_PORT_VERSION, "-H", "X-MU-Platform: linux",
-        "-H", "X-MU-Engine: Source Port (Linux)", "-H", std::string("X-MU-Kind: ") + (where.empty() ? "logs" : "crash"),
+        "-H", "Content-Type: application/zip", "-H", std::string("X-MU-Version: ") + MELEE_PORT_VERSION, "-H", kReportPlatform,
+        "-H", kReportEngine, "-H", std::string("X-MU-Kind: ") + (where.empty() ? "logs" : "crash"),
         "-H", "X-MU-Crash: " + header_safe(where, 300), "-H", "X-MU-Note: " + url_encoded(note.substr(0, 2000)),
         "-H", g_lobby_beta ? launcher::beta::kReportHeader : "X-MU-Beta: off",
         "--data-binary", "@" + tmp, kCrashRelayUrl});
@@ -1344,9 +1397,6 @@ void wake() {
 }
 
 std::optional<int> run_cli(int argc, char** argv) {
-#ifdef __APPLE__
-  setenv("ROSETTA_ADVERTISE_AVX", "1", 1);   // every game this launcher starts: the x86_64 host is built for AVX2
-#endif
   if (argc <= 1) return std::nullopt;
   const bool update = std::strcmp(argv[1], "--update") == 0, quick_play = std::strcmp(argv[1], "--play") == 0;
   if (!update && !quick_play) return std::nullopt;
@@ -1387,6 +1437,35 @@ std::optional<int> run_cli(int argc, char** argv) {
   command.push_back(nullptr);
   if (chdir(in::g_dir.c_str()) != 0) { std::perror("game folder"); return 1; }
   if (const std::string why = in::game_runnable(args[0]); !why.empty()) { std::fprintf(stderr, "%s\n", why.c_str()); return 1; }
+#ifndef MELEE_YOUGAME_COMING_SOON
+  // A saved launcher sign-in needs a live bridge for the entire Steam game.
+  // Keep explicit YouGame app launches on their original stdio channel.
+  if (!std::getenv("YOUGAME_STDIO") && !std::getenv("YOUGAME_BRIDGE")) {
+    in::move_codeflow_signin();
+    launcher::yougame::set_token_source([](bool force) { return in::lobby_token(force); });
+    std::string why;
+    if (launcher::yougame::resume_token(&why)) {
+      launcher::yougame::set_lobby_view(in::lobby_view_json);
+      if (launcher::yougame::start_bridge(&why)) {
+        pid_t child = 0;
+        if (!in::start_process(args, &child)) {
+          std::fprintf(stderr, "%s\n", in::status_text().c_str());
+          return 1;
+        }
+        int st = 0;
+        while (waitpid(child, &st, 0) < 0) {
+          if (errno == EINTR) continue;
+          std::perror("waiting for Melee Unlocked");
+          return 1;
+        }
+        return WIFEXITED(st) ? WEXITSTATUS(st) : 128 + WTERMSIG(st);
+      }
+      std::fprintf(stderr, "yougame: bridge did not start (%s)\n", why.c_str());
+    } else if (why != "no saved sign-in by code") {
+      std::fprintf(stderr, "yougame: sign-in could not be restored (%s)\n", why.c_str());
+    }
+  }
+#endif
   // Steam quick play uses the saved beta choice just like the windowed launcher.
   // Drop inherited beta overrides when this launcher profile has the beta off.
   const int beta_env = in::g_lobby_beta ? setenv(launcher::beta::kGameEnv, "1", 1)
@@ -1438,8 +1517,7 @@ void init(int, char**) {
   // Which builds YouGame allows: when it is on an older release, get that one beside this version
   // now, so the game's offer to restart in it is ready when a player takes it.
   std::thread([exe = in::game_exe(), build = in::launch_build(in::game_exe())] {
-    launcher::yougame::refresh_allowed(build.version, std::wstring(exe.begin(), exe.end()),
-                                      std::wstring(build.library.begin(), build.library.end()));
+    launcher::yougame::refresh_allowed(build.version, in::build_path(exe), in::build_path(build.library));
     const launcher::yougame::Allowed older = launcher::yougame::behind();
     if (older.version.empty()) return;
     for (int i = 0; i < 60 && host::updater::releases().empty(); ++i) std::this_thread::sleep_for(std::chrono::milliseconds(500));
@@ -1448,9 +1526,13 @@ void init(int, char**) {
   }).detach();
 #endif   // MELEE_YOUGAME_COMING_SOON: none of YouGame starts until it opens
   in::refresh_replays();
+  in::lunar_init();
   in::refresh_mods();
   in::mods_init();
   in::yglobby_init();
+#ifdef __APPLE__
+  if (std::getenv("MELEE_LAUNCHER_TEST_NO_API")) return;
+#endif
   host::updater::check(MELEE_PORT_VERSION);
 }
 
@@ -1483,6 +1565,7 @@ TickResult tick() {
     result.game_ended = true;
   }
   in::live_tick();
+  in::lunar_tick();
   in::video_export_tick();
   in::lobby_tick();
   in::poll_unpack();
@@ -1507,6 +1590,10 @@ void shutdown() {
   core::pad::set_active(false);   // the adapter reader's threads end before anything else goes
   launcher::room::shutdown();
   in::lobby_shutdown();
+  in::lunar_shutdown();
+#ifdef __APPLE__
+  mac_sign_out::drain();
+#endif
   host::updater::shutdown();
 }
 bool exit_requested() { return host::g_exit_requested.load(); }
@@ -1514,7 +1601,7 @@ bool restart_requested() { return in::g_restart_self; }
 void restart_self(char** argv) {
   // The beta switch changed: the same launcher again, in the new mode.
 #ifdef __APPLE__
-  execv(mac_platform::self_exe().c_str(), argv);
+  execv(mac_host::executable().c_str(), argv);
 #else
   execv("/proc/self/exe", argv);
 #endif
@@ -1562,6 +1649,9 @@ void set_options(const Options& o) {
   // As the Windows launcher's version menu: saved, then the launcher starts again in that mode. Only a build that
   // offers the beta can turn it on.
   const bool beta_changed = launcher::beta::kShips && o.lobby_beta != in::g_lobby_beta;
+#ifdef __APPLE__
+  if (beta_changed) in::g_lobby_beta_chosen = true;
+#endif
   in::g_save_replays = o.save_replays;
   in::g_compress_replays = o.compress_replays;
   in::g_yg_extension = o.yg_extension;
@@ -1603,6 +1693,10 @@ uint32_t skin_color() {
   return in::g_lobby_beta ? 0x6C5FC0u : 0x4C5FD5u;   // launcher.cpp kDefaultBetaSkinColor, kDefaultSkinColor
 }
 void set_skin_color(uint32_t rgb) { in::g_skin_color = (int)(rgb & 0xFFFFFF); in::save_ini(); }
+#ifdef __APPLE__
+bool has_skin_color() { return in::g_skin_color >= 0; }
+void reset_skin_color() { in::g_skin_color = -1; in::save_ini(); }
+#endif
 Size skin_size() { return in::g_skin_w ? Size{in::g_skin_w, in::g_skin_h} : Size{1264, 711}; }
 void set_skin_size(int w, int h) {
   if (w < 948 || h < 420 || w > 8000 || h > 5000) return;
@@ -1642,12 +1736,12 @@ bool cpu_has_avx2() { return in::cpu_has_avx2(); }
 std::string game_exe() { return in::game_exe(); }
 bool running_anywhere(bool same_folder) {
   if (playing()) return true;
+#ifdef __APPLE__
+  // Other profiles may play together. Updates must wait for every profile.
+  return !same_folder && mac_desktop::game_running();
+#else
   std::error_code ec;
   const fs::path folder = fs::weakly_canonical(fs::path(in::g_dir), ec);
-#ifdef __APPLE__
-  (void)same_folder;
-  return mac_game_running();
-#endif
   for (const auto& e : fs::directory_iterator("/proc", ec)) {
     const std::string pid = e.path().filename().string();
     if (pid.empty() || pid.find_first_not_of("0123456789") != std::string::npos) continue;
@@ -1659,6 +1753,7 @@ bool running_anywhere(bool same_folder) {
     if (!same_folder || exe.parent_path() == folder) return true;
   }
   return false;
+#endif
 }
 Choices choices() {
   Choices c;
@@ -2157,7 +2252,11 @@ void connect_app() {
     switch (result) {
       case launcher::yougame::AppSignIn::kSignedIn: text = "Connected. Enable Launch with YouGame extension to use the app account in-game."; break;
       case launcher::yougame::AppSignIn::kSignedOut: text = "The YouGame app is open but not signed in: sign in there, then press Connect again."; break;
+#ifdef __APPLE__
+      case launcher::yougame::AppSignIn::kNoApp: text = "YouGame app not found. Choose Connect with a code in the YouGame menu to sign in using your browser."; break;
+#else
       case launcher::yougame::AppSignIn::kNoApp: text = "Install the YouGame app for Linux and sign in there, then press Connect again (Open YouGame has the download)."; break;
+#endif
       default: text = "The YouGame app did not answer (" + detail + "). Start it, sign in, then press Connect again."; break;
     }
     std::fprintf(stderr, "yougame: Connect through the app: %s\n", detail.c_str());
@@ -2196,6 +2295,9 @@ Row row() {
 }
 void press() {
   if (!row().button_enabled) return;
+#ifdef __APPLE__
+  if (game::running_anywhere(false)) return;
+#endif
   if (host::updater::state() == host::updater::State::UpdateAvailable) host::updater::download_and_install();
   else { in::g_update_prompted = false; host::updater::check(MELEE_PORT_VERSION); }   // a release found now asks again
 }
@@ -2214,7 +2316,12 @@ bool take_prompt() {
   return true;
 }
 std::string latest_version() { return host::updater::latest_version(); }
-void install() { host::updater::download_and_install(); }
+void install() {
+#ifdef __APPLE__
+  if (game::running_anywhere(false)) return;
+#endif
+  host::updater::download_and_install();
+}
 bool available() { return host::updater::state() == host::updater::State::UpdateAvailable; }
 std::string current_version() {
 #ifdef MELEE_MAC_LAUNCHER_VERSION
@@ -2227,11 +2334,25 @@ std::string current_version() {
 // markdown marks taken out and the Install section (the same every release) left out.
 std::vector<Release> whats_new() {
   std::vector<Release> out;
-  for (const auto& r : host::updater::releases()) {
+  auto releases = host::updater::releases();
+#ifdef __APPLE__
+  // Keep this build's notes readable offline and while GitHub is being checked.
+  if (releases.empty()) {
+    static const std::string bundled = [] {
+      std::ifstream file(mac_host::resources() / "RELEASE_NOTES.md");
+      return std::string(std::istreambuf_iterator<char>(file), {});
+    }();
+    if (!bundled.empty()) releases.push_back({MELEE_PORT_VERSION, "", bundled});
+  }
+#endif
+  for (const auto& r : releases) {
     Release rel;
     rel.version = r.version;
     rel.published = r.published;
     bool install = false;
+#ifdef __APPLE__
+    bool quote = false;
+#endif
     size_t at = 0;
     while (at <= r.notes.size()) {
       size_t end = r.notes.find('\n', at);
@@ -2243,6 +2364,16 @@ std::vector<Release> whats_new() {
         for (size_t p; (p = line.find(mark)) != std::string::npos;) line.erase(p, std::strlen(mark));
       const bool heading = !line.empty() && line[0] == '#';
       if (heading) { line.erase(0, line.find_first_not_of("# ")); install = line == "Install"; }
+#ifdef __APPLE__
+      if (!install && line.rfind("> ", 0) == 0) {
+        if (quote) rel.notes.back().text += " " + line.substr(2);
+        else rel.notes.push_back({NoteLine::Kind::Text, line.substr(2)});
+        quote = true;
+        continue;
+      }
+      quote = false;
+      if (heading && line == "Melee Unlocked " + r.version) continue;
+#endif
       if (install || line.empty()) continue;
       if (heading) rel.notes.push_back({NoteLine::Kind::Heading, line});
       else if (line.rfind("- ", 0) == 0) rel.notes.push_back({NoteLine::Kind::Bullet, line.substr(2)});

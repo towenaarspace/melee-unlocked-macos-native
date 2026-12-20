@@ -207,6 +207,9 @@ void dm_open(const std::string& user, const std::wstring& name, const std::wstri
 void dm_close(const std::string& user);
 void dm_toggle(const std::string& user);              // the tab: open or fold its window
 void dm_send(const std::string& user, const std::wstring& text);
+#ifdef __APPLE__
+void dm_send_checked(const std::string& user, const std::wstring& text, std::function<void(bool)> complete);
+#endif
 int dm_style();                                       // 0 Facebook-style windows at the bottom (default), 1 tabs in the rail
 void set_dm_style(int style);
 // New messages to this player while a game this launcher started runs, taken by the game (muDmInbox): direct

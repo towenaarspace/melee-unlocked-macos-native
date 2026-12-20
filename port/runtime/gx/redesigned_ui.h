@@ -41,6 +41,9 @@ bool live_door_current(bool locked, const MuRuiCssLive& live, int char_kind, int
 
 // Computes the effective MU_RUI_FLAG_* mask from RenderOptions + Clean Replays suppression.
 uint32_t effective_flags(const RenderOptions& options, bool clean_replay_active);
+// "Live 3D fighters" is on with the redesigned select (set by effective_flags): the doors animate the host's own GPU
+// fighter whenever the game's view of it is not there (another graphics backend, DLSS, frame generation, ...).
+bool live3d_wanted();
 
 // Called from the game thread (Source Port MuHostApi.redesigned_ui_snapshot). Thread-safe.
 void publish_snapshot(const MuRedesignedUiSnapshot* snapshot);

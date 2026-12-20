@@ -1,7 +1,8 @@
-// Load the GCC x86-64 game built with -fno-stack-protector.
+// Load the GCC Linux game built with -fno-stack-protector: x86-64 on Intel, AArch64 on Apple silicon.
 // Linux TLS canary accesses are rejected; executable code is never patched.
 // SPDX-License-Identifier: GPL-2.0-or-later
 #include "elf_loader.h"
+#include "platform_paths.h"
 #include "elf_types.h"
 #include <algorithm>
 #include <cerrno>
@@ -12,18 +13,34 @@
 #include <fstream>
 #include <map>
 #include <stdexcept>
-#include <sys/mman.h>
-#include <unistd.h>
-#include <dirent.h>
-#include <sys/stat.h>
-#include <ctime>
 #include <cstddef>
+#include <ctime>
+#include <dirent.h>
+#include <sys/mman.h>
+#include <sys/stat.h>
+#include <unistd.h>
+#include "guest_high.h"
+#if defined(__aarch64__)
+#include "linux_abi_arm64.h"
+#include <libkern/OSCacheControl.h>
+#include <mach/mach.h>
+#include <mach/mach_vm.h>
+#endif
 
 namespace mac_elf {
 namespace {
-constexpr uintptr_t window_start=0x7f000000, window_end=0x84000000;
-constexpr uintptr_t mem1=0x80000000, image_base=0x82800000;
+// The console's addresses, at 1<<40 on Apple silicon (guest_high.h, M2-arm64-probe.md).
+constexpr uintptr_t window_start=host::kGuestHigh|0x7f000000, window_end=host::kGuestHigh|0x84000000;
+constexpr uintptr_t mem1=host::kGuestHigh|0x80000000, image_base=host::kGuestHigh|0x82800000;
+#if defined(__aarch64__)
+constexpr size_t page=16384;
+constexpr uint16_t machine=183;   // EM_AARCH64
+constexpr uint32_t R_RELATIVE=1027, R_ABS64=257, R_GLOB_DAT=1025, R_JUMP_SLOT=1026;
+#else
 constexpr size_t page=4096;
+constexpr uint16_t machine=62;    // EM_X86_64
+constexpr uint32_t R_RELATIVE=8, R_ABS64=1, R_GLOB_DAT=6, R_JUMP_SLOT=7;
+#endif
 bool reserved=false;
 int reservation_error=0;
 uintptr_t floor_page(uintptr_t p) { return p & ~(page-1); }
@@ -31,12 +48,24 @@ uintptr_t ceil_page(uintptr_t p) { return (p+page-1) & ~(page-1); }
 void require(bool ok, const std::string& why) { if (!ok) throw std::runtime_error("Mac ELF: "+why); }
 void reserve_early() {
   if (reserved) return;
+#if defined(__aarch64__)
+  // Hints this high are ignored on Apple silicon; a fixed mach_vm_allocate fails rather than replace
+  // anything. Keep the entire window for process lifetime, including gaps between ELF segments.
+  mach_vm_address_t at=window_start;
+  if (mach_vm_allocate(mach_task_self(),&at,window_end-window_start,VM_FLAGS_FIXED)!=KERN_SUCCESS) {
+    reservation_error=EEXIST; return;
+  }
+  if (mprotect(reinterpret_cast<void*>(window_start),window_end-window_start,PROT_NONE)) {
+    reservation_error=errno; mach_vm_deallocate(mach_task_self(),window_start,window_end-window_start); return;
+  }
+#else
   // A hint without MAP_FIXED cannot replace any existing region. Keep the entire
   // window reserved for process lifetime, including gaps between ELF segments.
   void* p=mmap(reinterpret_cast<void*>(window_start),window_end-window_start,
                PROT_NONE,MAP_PRIVATE|MAP_ANON,-1,0);
   if (p==MAP_FAILED) { reservation_error=errno; return; }
   if (uintptr_t(p)!=window_start) { munmap(p,window_end-window_start); reservation_error=EEXIST; return; }
+#endif
   reserved=true;
 }
 __attribute__((constructor(101))) void earliest_reservation() { reserve_early(); }
@@ -52,37 +81,45 @@ void map_owned(uintptr_t at, size_t n) {
                MAP_FIXED|MAP_PRIVATE|MAP_ANON,-1,0);
   require(p!=MAP_FAILED && uintptr_t(p)==at,"fixed mapping failed: "+std::string(std::strerror(errno)));
 }
-// The Stage Builder reads glibc dirent fields directly. Darwin places d_name
-// at another offset and allows longer names than the guest can represent.
-struct GuestDirent {
-  uint64_t ino;
-  int64_t off;
-  uint16_t reclen;
-  uint8_t type;
-  char name[256];
-};
-static_assert(offsetof(GuestDirent, name) == 19);
-GuestDirent* guest_readdir(DIR* directory) {
-  thread_local GuestDirent entry;
-  while (auto* file = ::readdir(directory)) {
-    if (file->d_namlen >= sizeof(entry.name)) continue;
-    entry.ino = file->d_ino;
-    entry.off = file->d_seekoff;
-    entry.type = file->d_type;
-    entry.reclen = sizeof(entry);
-    std::memcpy(entry.name, file->d_name, file->d_namlen + 1);
+struct Import { const char* name; uintptr_t address; };
+#define IMPORT(f) {#f,reinterpret_cast<uintptr_t>(&::f)}
+#define SHIM(f,g) {#f,reinterpret_cast<uintptr_t>(&g)}
+// glibc's sincosf; Apple's libm has no public one. Only the picture-quad drawing uses it.
+void linux_sincosf(float x, float* s, float* c) { *s=std::sin(x); *c=std::cos(x); }
+// glibc's struct dirent, which the game reads field by field (the mod and stage folder scans of 1.0.95):
+// the name sits at byte 19 on x86-64 and AArch64 Linux alike, where Darwin keeps d_namlen and a 1024-byte name.
+struct LinuxDirent { uint64_t ino; int64_t off; uint16_t reclen; uint8_t type; char name[256]; };
+static_assert(offsetof(LinuxDirent,name)==19 && sizeof(LinuxDirent)==280,"glibc dirent layout");
+LinuxDirent* linux_readdir(DIR* directory) {
+  thread_local LinuxDirent entry;
+  while (const dirent* file=::readdir(directory)) {
+    if (file->d_namlen>=sizeof entry.name) continue;   // a name the game could not hold: skip it, as a missing file
+    entry.ino=file->d_ino; entry.off=int64_t(file->d_seekoff); entry.reclen=sizeof entry; entry.type=file->d_type;
+    std::memcpy(entry.name,file->d_name,file->d_namlen+1);
     return &entry;
   }
   return nullptr;
 }
-static_assert(sizeof(time_t) == 8 && sizeof(tm) == 56 && offsetof(tm, tm_gmtoff) == 40);
-int guest_mkdir(const char* path, unsigned mode) { return ::mkdir(path, static_cast<mode_t>(mode)); }
-void guest_sincosf(float angle, float* sine, float* cosine) {
-  *sine = ::sinf(angle);
-  *cosine = ::cosf(angle);
+// Only these two read-only overlays live in the bundle. The game's saves,
+// imported stages and status files stay relative to the active user profile.
+FILE* linux_fopen(const char* path, const char* mode) {
+  if (!std::strcmp(mode, "rb") && (!std::strcmp(path, "StageBuilder/base_battlefield.overlay.dat") ||
+                                  !std::strcmp(path, "StageBuilder/base_finaldestination.overlay.dat"))) {
+    try {
+      return std::fopen((mac_host::resources() / path).c_str(), mode);
+    } catch (...) {
+      errno = ENOENT;
+      return nullptr;
+    }
+  }
+  return std::fopen(path, mode);
 }
-struct Import { const char* name; uintptr_t address; };
-#define IMPORT(f) {#f,reinterpret_cast<uintptr_t>(&::f)}
+// Linux mode_t is 32 bits, Darwin's 16: take the game's argument at its own width.
+int linux_mkdir(const char* path, uint32_t mode) { return ::mkdir(path,mode_t(mode)); }
+// time_t and struct tm have one layout on both (8 bytes; nine ints, then tm_gmtoff at 40 and tm_zone at 48),
+// so time and localtime_r bind directly. getpagesize and mincore answer in the same real page size together
+// (16 KB native, 4 KB under Rosetta); the game only asks whether a page is mapped (mu_readable.c).
+static_assert(sizeof(time_t)==8 && sizeof(tm)==56 && offsetof(tm,tm_gmtoff)==40 && offsetof(tm,tm_zone)==48,"struct tm layout");
 uintptr_t import(const char* name) {
   require(std::strcmp(name,"__stack_chk_fail") != 0,
           "Linux stack protector import; rebuild melee_game.so with -fno-stack-protector");
@@ -91,27 +128,33 @@ uintptr_t import(const char* name) {
   // directly. FILE* is opaque to this game: every fopen/fwrite/etc goes to Darwin,
   // so no Linux FILE layout is ever inspected (the structs themselves differ).
   // long/size_t are 64-bit on both; strtoul and printf widths therefore agree.
+  // AArch64 Linux and Apple arm64 differ for variadic arguments and va_list only: those imports go
+  // through linux_abi_arm64.cpp. Every other import has no variadic or narrow argument.
   static const Import table[]={
-    IMPORT(printf), IMPORT(sprintf), IMPORT(strtoul),
+#if defined(__aarch64__)
+    SHIM(printf,mu_linux_printf), SHIM(sprintf,mu_linux_sprintf), SHIM(vsprintf,mu_linux_vsprintf),
+    SHIM(vsnprintf,mu_linux_vsnprintf), SHIM(fprintf,mu_linux_fprintf), SHIM(snprintf,mu_linux_snprintf),
+    SHIM(sscanf,mu_linux_sscanf),
+#else
+    IMPORT(printf), IMPORT(sprintf), IMPORT(vsprintf), IMPORT(vsnprintf), IMPORT(fprintf), IMPORT(snprintf),
+    IMPORT(sscanf),
+#endif
+    IMPORT(strtoul),
     {"strchr",reinterpret_cast<uintptr_t>(static_cast<char*(*)(char*,int)>(&::strchr))},
-    IMPORT(strlen), IMPORT(memcmp), IMPORT(vsprintf), IMPORT(strncmp), IMPORT(strncpy),
-    IMPORT(memset), IMPORT(vsnprintf), IMPORT(memcpy), IMPORT(strcpy), IMPORT(fclose),
+    IMPORT(strlen), IMPORT(memcmp), IMPORT(strncmp), IMPORT(strncpy),
+    IMPORT(memset), IMPORT(memcpy), IMPORT(strcpy), IMPORT(fclose), IMPORT(strcat),
+    IMPORT(malloc), IMPORT(free), SHIM(sincosf,linux_sincosf),
     {"strrchr",reinterpret_cast<uintptr_t>(static_cast<char*(*)(char*,int)>(&::strrchr))},
     {"memchr",reinterpret_cast<uintptr_t>(static_cast<void*(*)(void*,int,size_t)>(&::memchr))},
-    IMPORT(fflush), IMPORT(fopen), IMPORT(getenv), IMPORT(fabsf), IMPORT(strcmp),
-    IMPORT(fprintf), IMPORT(atoi),
+    IMPORT(fflush), SHIM(fopen,linux_fopen), IMPORT(getenv), IMPORT(fabsf), IMPORT(strcmp),
+    IMPORT(atoi),
     {"fabs",reinterpret_cast<uintptr_t>(static_cast<double(*)(double)>(&::fabs))},
-    IMPORT(snprintf), IMPORT(memmove),
-    IMPORT(sqrtf), IMPORT(fwrite), IMPORT(strcat),
-    // Both halves of the heap come from Darwin, so a block the game frees is always one Darwin's
-    // malloc gave it. The game library has called them since 0.9.990; without them it never loaded.
-    IMPORT(fread), IMPORT(sscanf), IMPORT(remove), IMPORT(rename),
-    IMPORT(time), IMPORT(localtime_r), IMPORT(getpagesize), IMPORT(mincore),
-    IMPORT(opendir), IMPORT(closedir),
-    {"readdir",reinterpret_cast<uintptr_t>(&guest_readdir)},
-    {"mkdir",reinterpret_cast<uintptr_t>(&guest_mkdir)},
-    {"sincosf",reinterpret_cast<uintptr_t>(&guest_sincosf)},
-    IMPORT(malloc), IMPORT(free)
+    IMPORT(memmove),
+    IMPORT(sqrtf), IMPORT(fwrite),
+    // Imported by the 1.0.95 game library (file and folder access for mods and saved data, the clock).
+    IMPORT(fread), IMPORT(remove), IMPORT(rename), IMPORT(time), IMPORT(localtime_r),
+    IMPORT(getpagesize), IMPORT(mincore), IMPORT(opendir), IMPORT(closedir),
+    SHIM(readdir,linux_readdir), SHIM(mkdir,linux_mkdir)
   };
   // The build refuses a game library that imports anything not in this table (port/mac/elf_imports.py).
   // fabs[f] is exact sign-bit clearing; sqrtf is IEEE single precision on x86.
@@ -120,11 +163,13 @@ uintptr_t import(const char* name) {
   throw std::runtime_error(std::string("Mac ELF: unlisted strong import: ")+name);
 }
 #undef IMPORT
+#undef SHIM
 } // namespace
 
 bool reserve_window(std::string* error) {
   if (reserved) return true;
-  if (error) *error="cannot reserve 0x7f000000..0x84000000 without replacing mappings: "+std::string(std::strerror(reservation_error));
+  char range[64]; std::snprintf(range,sizeof range,"0x%lx..0x%lx",(unsigned long)window_start,(unsigned long)window_end);
+  if (error) *error="cannot reserve "+std::string(range)+" without replacing mappings: "+std::string(std::strerror(reservation_error));
   return false;
 }
 bool activate_mem1(std::string* error) {
@@ -152,8 +197,8 @@ bool Image::load(const std::string& path, std::string* error) {
     input.seekg(0); input.read(reinterpret_cast<char*>(file.data()),file.size());
     require(bool(input),"short ELF read");
     Ehdr eh; std::memcpy(&eh,file.data(),sizeof eh);
-    require(!std::memcmp(eh.ident,"\177ELF\2\1\1",7) && eh.type==3 && eh.machine==62 && eh.version==1,
-            "expected little-endian x86-64 ET_DYN");
+    require(!std::memcmp(eh.ident,"\177ELF\2\1\1",7) && eh.type==3 && eh.machine==machine && eh.version==1,
+            machine==62 ? "expected little-endian x86-64 ET_DYN" : "expected little-endian AArch64 ET_DYN (the arm64 game)");
     require(eh.ehsize==sizeof(Ehdr) && eh.phentsize==sizeof(Phdr) && eh.phnum>0 && eh.phnum<100 &&
             eh.phoff<=file.size() && uint64_t(eh.phnum)*sizeof(Phdr)<=file.size()-eh.phoff,"invalid program headers");
     std::vector<Phdr> headers(eh.phnum);
@@ -174,7 +219,9 @@ bool Image::load(const std::string& path, std::string* error) {
       size_=std::max(size_,uint32_t(p.vaddr+p.memsz-image_base));
     }
     size_t canary_sites=0;
-    for (const auto& p:headers) if (p.type==PT_LOAD && (p.flags&PF_X)) {
+    // x86-64 Linux reads its canary from %fs:0x28; AArch64 Linux would import __stack_chk_guard, which
+    // import() refuses with __stack_chk_fail.
+    if (machine==62) for (const auto& p:headers) if (p.type==PT_LOAD && (p.flags&PF_X)) {
       const auto* code=file.data()+p.offset;
       for (size_t i=0;i+8<=p.filesz;++i) {
         if (code[i]!=0x64) continue;
@@ -283,12 +330,12 @@ bool Image::load(const std::string& path, std::string* error) {
         const uint32_t type=uint32_t(r.info); const uint64_t sym=r.info>>32;
         require(valid(r.offset,8,PF_W) && sym<symbol_count_,"invalid relocation target/symbol");
         uint64_t value;
-        switch(type) {
-          case 8: require(sym==0,"RELATIVE with symbol"); value=uint64_t(r.addend); break; // load bias is zero
-          case 1: value=resolved[sym]+r.addend; break;
-          case 6: case 7: require(r.addend==0,"GLOB_DAT/JUMP_SLOT addend"); value=resolved[sym]; break;
-          default: require(false,"unsupported relocation type "+std::to_string(type)); value=0;
-        }
+        if (type==R_RELATIVE) { require(sym==0,"RELATIVE with symbol"); value=uint64_t(r.addend); } // load bias is zero
+        else if (type==R_ABS64) value=resolved[sym]+r.addend;
+        else if (type==R_GLOB_DAT || type==R_JUMP_SLOT) {
+          // AArch64 GLOB_DAT may carry an addend; the game's never do (checked, as on x86-64).
+          require(r.addend==0,"GLOB_DAT/JUMP_SLOT addend"); value=resolved[sym];
+        } else { require(false,"unsupported relocation type "+std::to_string(type)); value=0; }
         std::memcpy(reinterpret_cast<void*>(r.offset),&value,8); ++relocations;
       }
     };
@@ -297,6 +344,10 @@ bool Image::load(const std::string& path, std::string* error) {
     for (const auto& p:headers) if (p.type==PT_LOAD) {
       const int prot=((p.flags&PF_R)?PROT_READ:0)|((p.flags&PF_W)?PROT_WRITE:0)|((p.flags&PF_X)?PROT_EXEC:0);
       protect(floor_page(p.vaddr),ceil_page(p.vaddr+p.memsz)-floor_page(p.vaddr),prot);
+#if defined(__aarch64__)
+      // Code written through the data side must reach the instruction side before it runs.
+      if (p.flags&PF_X) sys_icache_invalidate(reinterpret_cast<void*>(p.vaddr),p.memsz);
+#endif
       std::fprintf(stderr,"Mac layout: PT_LOAD 0x%llx..0x%llx %c%c%c\n",p.vaddr,p.vaddr+p.memsz,(p.flags&PF_R)?'r':'-',(p.flags&PF_W)?'w':'-',(p.flags&PF_X)?'x':'-');
     }
     std::fprintf(stderr,"Mac layout: image 0x%lx..0x%lx\n",image_base,image_base+size_);

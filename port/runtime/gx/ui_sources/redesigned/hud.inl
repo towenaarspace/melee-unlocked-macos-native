@@ -1623,18 +1623,26 @@ inline void draw_plates(ImDrawList* dl, const theme::Fonts& f, assets::DiscAsset
   }
 }
 
-// HUD fade: a plate drops to 35% while its own fighter is within its bounds (fast in and out).
+// HUD fade: a plate drops to 35% while any fighter overlaps it (fast in and out).
 inline void update_fade(HudState& st, const MuRedesignedUiSnapshot& snap, const theme::SwissGrid& g, float ws, float dt) {
   const bool pref = (snap.hud_pref_flags & MU_RUI_HUD_PREF_HUD_FADE) != 0;
   for (int i = 0; i < 4; ++i) {
     PlateState& ps = st.plate[i];
-    const auto& hp = snap.hud_players[i];
     bool inside = false;
-    if (pref && hp.present && hp.alive && std::isfinite(hp.tag_x) && std::isfinite(hp.tag_y)) {
+    for (const auto& hp : snap.hud_players) {
+      if (!pref || ps.bounds_max.x <= ps.bounds_min.x) break;
+      if (!hp.present || !hp.alive || hp.is_ko_respawning || hp.offscreen_edge ||
+          !std::isfinite(hp.tag_x) || !std::isfinite(hp.tag_y)) continue;
       float nx, ny;
       map_screen_coord(hp.tag_x, hp.tag_y, ws, nx, ny);
-      const ImVec2 p(g.pic_min.x + nx * g.W, g.pic_min.y + ny * g.H + 60.0f * g.u);   // the body under the head marker
-      inside = p.x >= ps.bounds_min.x && p.x <= ps.bounds_max.x && p.y >= ps.bounds_min.y && p.y <= ps.bounds_max.y;
+      const float x = g.pic_min.x + nx * g.W;
+      const float y = g.pic_min.y + ny * g.H;
+      // The tag sits above the body. Test the whole silhouette under it.
+      if (x + 24 * g.u >= ps.bounds_min.x && x - 24 * g.u <= ps.bounds_max.x &&
+          y + 100 * g.u >= ps.bounds_min.y && y + 20 * g.u <= ps.bounds_max.y) {
+        inside = true;
+        break;
+      }
     }
     const float target = inside ? 0.35f : 1.0f;
     if (mo::off()) { ps.fade = target; continue; }

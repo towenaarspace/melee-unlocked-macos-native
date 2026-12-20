@@ -9,11 +9,12 @@ LOADER = Path(__file__).resolve().parent / 'elf_loader.cpp'
 
 
 def loader_table(text=None):
-    """Names the loader binds: IMPORT(name) entries and {"name", ...} entries of its table."""
+    """Names the loader binds: IMPORT(name), SHIM(name, replacement) and {"name", ...} entries of its table."""
     text = LOADER.read_text() if text is None else text
     body = text[text.index('static const Import table[]'):]
     body = body[:body.index('};')]
-    return set(re.findall(r'IMPORT\((\w+)\)', body)) | set(re.findall(r'\{"(\w+)"', body))
+    return (set(re.findall(r'IMPORT\((\w+)\)', body)) | set(re.findall(r'SHIM\((\w+),', body))
+            | set(re.findall(r'\{"(\w+)"', body)))
 
 
 def strong_imports(data):

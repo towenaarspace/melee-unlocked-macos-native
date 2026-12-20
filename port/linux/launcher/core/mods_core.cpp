@@ -13,7 +13,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #include "launcher_core.h"
 #ifdef __APPLE__
-#include "mac_platform.h"
+#include "../../../mac/platform_paths.h"
 #endif
 #include "core_internal.h"
 
@@ -26,7 +26,12 @@
 
 #include <curl/curl.h>
 #include <nlohmann/json.hpp>
+#ifdef __APPLE__
+#include <signal.h>
+#include <CommonCrypto/CommonDigest.h>   // the Mac's own digests (as port/mac/bcrypt_apple.inl): no OpenSSL to ship
+#else
 #include <openssl/evp.h>
+#endif
 #include <fcntl.h>
 #include <spawn.h>
 #include <signal.h>
@@ -166,17 +171,26 @@ bool enough_space(uint64_t need, std::string* why) {
 std::string md5_file(const fs::path& file) {
   std::ifstream in(file, std::ios::binary);
   if (!in) return {};
+  std::vector<char> buf(4 << 20);
+  unsigned char d[16];
+  unsigned int n = 16;
+#ifdef __APPLE__
+  CC_MD5_CTX ctx; CC_MD5_Init(&ctx);
+  while (in) {
+    in.read(buf.data(), (std::streamsize)buf.size());
+    if (in.gcount() > 0) CC_MD5_Update(&ctx, buf.data(), (CC_LONG)in.gcount());
+  }
+  CC_MD5_Final(d, &ctx);
+#else
   EVP_MD_CTX* ctx = EVP_MD_CTX_new();
   EVP_DigestInit_ex(ctx, EVP_md5(), nullptr);
-  std::vector<char> buf(4 << 20);
   while (in) {
     in.read(buf.data(), (std::streamsize)buf.size());
     if (in.gcount() > 0) EVP_DigestUpdate(ctx, buf.data(), size_t(in.gcount()));
   }
-  unsigned char d[16];
-  unsigned int n = 0;
   EVP_DigestFinal_ex(ctx, d, &n);
   EVP_MD_CTX_free(ctx);
+#endif
   static const char* hex = "0123456789abcdef";
   std::string out;
   for (unsigned i = 0; i < n; ++i) { out += hex[d[i] >> 4]; out += hex[d[i] & 15]; }
@@ -205,7 +219,12 @@ bool vanilla_iso_ok(const std::string& iso, std::string* why) {
 // ---- tools: the release's own (tools/), else the system's ----
 std::string find_program(const char* name) {
   const char* path = std::getenv("PATH");
+#ifdef __APPLE__
+  // An app opened from Finder gets a short PATH: Homebrew's folders are looked in too.
+  std::stringstream dirs(std::string(path ? path : "/usr/bin:/bin") + ":/opt/homebrew/bin:/usr/local/bin");
+#else
   std::stringstream dirs(path ? path : "/usr/local/bin:/usr/bin:/bin");
+#endif
   for (std::string dir; std::getline(dirs, dir, ':');) {
     const std::string full = dir + "/" + name;
     if (!dir.empty() && access(full.c_str(), X_OK) == 0) return full;
@@ -215,13 +234,17 @@ std::string find_program(const char* name) {
 std::string tool(const char* shipped, std::initializer_list<const char*> system) {
   const std::string own = g_dir + "/tools/" + shipped;
   if (access(own.c_str(), X_OK) == 0) return own;
+#ifdef __APPLE__
+  // The Mac app carries its own (Contents/Resources/tools, port/mac/build_mod_tools.py).
+  if (const std::string bundled = release_dir() + "/tools/" + shipped; access(bundled.c_str(), X_OK) == 0) return bundled;
+#endif
   for (const char* name : system)
     if (auto found = find_program(name); !found.empty()) return found;
   return {};
 }
 std::string xdelta_tool() {
 #ifdef __APPLE__
-  auto bundled=fs::path(mac_platform::self_exe()).parent_path()/"xdelta3";
+  auto bundled=mac_host::executable().parent_path()/"xdelta3";
   if(access(bundled.c_str(),X_OK)==0) return bundled.string();
 #endif
   return tool("xdelta3", {"xdelta3"}); }
@@ -229,7 +252,17 @@ std::string xdelta_tool() {
 // release's own tools/7zr is still used when nothing else is there.
 std::string sevenzip_tool() {
   std::string t = tool("7za", {"7zz", "7za", "7z"});
-  return t.empty() ? tool("7zr", {"7zr"}) : t;
+  if (t.empty()) t = tool("7zr", {"7zr"});
+#ifdef __APPLE__
+  // Every Mac has bsdtar (libarchive with liblzma): it unpacks .7z as 7-Zip does, so no 7-Zip is needed.
+  if (t.empty() && access("/usr/bin/bsdtar", X_OK) == 0) t = "/usr/bin/bsdtar";
+#endif
+  return t;
+}
+// The tool's own words for "unpack <archive> into <folder>": 7-Zip's, or bsdtar's.
+std::vector<std::string> unpack_command(const std::string& tool, const fs::path& archive, const fs::path& into) {
+  if (fs::path(tool).filename() == "bsdtar") return {tool, "-x", "-f", archive.string(), "-C", into.string()};
+  return {tool, "x", "-y", "-bd", "-o" + into.string(), archive.string()};
 }
 bool tools_present() { return !xdelta_tool().empty() && !sevenzip_tool().empty(); }
 
@@ -665,7 +698,7 @@ void install_file_job(const fs::path& file, const std::string& id, const std::st
         set_status(key, "The 7-Zip tool is missing (tools/7za in the game folder, or 7zip from your system's packages).");
         return;
       }
-      code = run_tool({seven, "x", "-y", "-bd", "-o" + work.string(), file.string()}, cancel);
+      code = run_tool(unpack_command(seven, file, work), cancel);
     } else {
       code = host::updater::unpack_download(file.u8string(), work.u8string()) ? 0 : -1;
     }

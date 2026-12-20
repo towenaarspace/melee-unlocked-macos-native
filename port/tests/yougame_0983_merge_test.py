@@ -140,7 +140,7 @@ class YouGame0983MergeTest(unittest.TestCase):
         # The 4-player Friends select adds 2 (the host-only Rules and Teams guards in mncharsel).
         # Build 95: upstream v0.9.112 adds 1 (gricemt: the Ice Climbers come on Icicle Mountain again).
         # 1.0.65: lobby beta, Squad Strike Stage Expansion, Controls and Main Stage v44 add 47 (10213 at 1.0.64).
-        self.assertEqual(count, 10260)  # Main and Main Stage native hooks.
+        self.assertEqual(count, 10261)  # Main and Main Stage native hooks.
 
 
 if __name__ == '__main__':

@@ -48,23 +48,7 @@ static Session::Options opts(const std::string& me, bool hello = true, int delay
   o.input_delay = delay;
   return o;
 }
-static void sync_rules_x_for_test(Session& s) {
-  if (!s.is_host() || s.doubles()) return;
-  const auto& state = s.state();
-  const std::string host_id = state.seats[(size_t)state.host].id;
-  s.set_host_connection("test-" + host_id);
-  json participants = json::array();
-  for (const auto& seat : state.seats) if (seat.kind == Kind::Human && !seat.id.empty())
-    participants.push_back({{"id", seat.id}, {"connectionId", "test-" + seat.id}, {"localIndex", 0}});
-  s.set_room_participants(participants);
-  Session::RulesX defaults{{0xFF, 0, 0, 0, 0, 0, 0, 0, 0, 10, 0}};
-  CHECK(s.set_rules_x(defaults));
-  for (const auto& seat : state.seats) if (seat.kind == Kind::Human && seat.id != s.state().seats[(size_t)state.host].id) {
-    json ack = {{"t", "msg"}, {"from", "test-" + seat.id},
-                {"d", {{"kind", "mu-rules-x-ack"}, {"v", 1}, {"id", seat.id}, {"rev", 1}}}};
-    s.receive(ack);
-  }
-}
+#include "lobby_rules_sync.h"
 
 int main() {
   uint64_t now = 100000;
@@ -124,6 +108,8 @@ int main() {
   // ---- own picks carry no rev; CPU picks, rules, seats and start carry the rev the host saw ----
   {
     Session s(opts("a", false));
+    s.receive(state(3, 0, {seat_human(0, "a"), seat_open(1), seat_open(2), seat_human(3, "b")}));
+    CHECK(lobby_frames(s.due(now)).empty());
     s.receive(state(4, 0, {seat_human(0, "a"), seat_cpu(1, 5), seat_open(2), seat_human(3, "b")}));
     CHECK(s.pick(Pick{2, 1, 0}));
     CHECK(s.unpick());
@@ -272,7 +258,7 @@ int main() {
     mu_assist_write_info(game_info, host.room_modifiers());
     const unsigned char high_row[10] = {MU_LOBBY_OP_SETTINGS, 1, 10};
     const unsigned char close[10] = {MU_LOBBY_OP_SETTINGS, 0, 0};
-    const unsigned char bad_row[10] = {MU_LOBBY_OP_SETTINGS, 1, 11};
+    const unsigned char bad_row[10] = {MU_LOBBY_OP_SETTINGS, 1, MU_LOBBY_CELL_SET + 1};
     const unsigned char card[] = {MU_LOBBY_OP_DOOR_MENU, 0, 0x18};
     const unsigned char wall[] = {MU_LOBBY_OP_CONTROLS, 9};
     const unsigned char retired_20xx_card[] = {MU_LOBBY_OP_CONTROLS, 6};
@@ -297,6 +283,7 @@ int main() {
   // ---- revision: rules, seat and CPU picks go again on the new rev; start never does ----
   {
     Session s(opts("a", false));
+    s.receive(state(3, 0, {seat_human(0, "a", true), seat_open(1), seat_open(2), seat_open(3)}));
     s.receive(state(4, 0, {seat_human(0, "a", true), seat_cpu(1, 5, true), seat_open(2), seat_open(3)}));
     Rules r; r.stocks = 2;
     CHECK(s.set_rules(r));
@@ -362,6 +349,7 @@ int main() {
   // ---- start's inputDelay: sent when asked, dropped once if Rooms has none yet ----
   {
     Session s(opts("a", false, 2));
+    s.receive(state(3, 0, {seat_human(0, "a", true), seat_open(1), seat_human(2, "c", true), seat_open(3)}));
     s.receive(state(4, 0, {seat_human(0, "a", true), seat_cpu(1, 5, true), seat_human(2, "c", true), seat_open(3)}));
     sync_rules_x_for_test(s);
     CHECK(s.start(0));
@@ -378,6 +366,7 @@ int main() {
   // ---- digest_missing: hello again ----
   {
     Session s(opts("a"));
+    s.receive(state(3, 0, {seat_human(0, "a", true), seat_open(1), seat_human(2, "c", true), seat_open(3)}));
     s.receive(state(4, 0, {seat_human(0, "a", true), seat_cpu(1, 5, true), seat_human(2, "c", true), seat_open(3)}));
     sync_rules_x_for_test(s);
     CHECK(lobby_frames(s.due(now)).size() == 1);   // the first hello
@@ -533,6 +522,7 @@ int main() {
   // ---- the setup: from its broadcast (or a state carrying it); the lobby closes ----
   {
     Session s(opts("a", false));
+    s.receive(state(3, 0, {seat_human(0, "a", true), seat_open(1), seat_open(2), seat_open(3)}));
     s.receive(state(4, 0, {seat_human(0, "a", true), seat_cpu(1, 5, true), seat_open(2), seat_open(3)}));
     json setup = {{"t", "yg.mu.lobby"}, {"v", 1}, {"op", "setup"}, {"mode", "ffa"}, {"rev", 4}, {"matchId", "m1"}, {"seed", 99},
                   {"seats", {{{"seat", 0}, {"port", 0}, {"kind", "human"}, {"id", "a"}, {"name", "a"}, {"char", 2}, {"color", 0}, {"team", 0}},
@@ -635,6 +625,65 @@ int main() {
     json mid2 = st; mid2["rev"] = 7; mid2["setup"] = frozen2;
     s.receive(mid2);
     CHECK(s.has_setup() && s.setup().stage == 31);
+  }
+
+  // ---- a quick quit: the select is back before Rooms records the result, and the host can still start again ----
+  {
+    Session s(opts("a", false));
+    json st = state(4, 0, {seat_human(0, "a", true), seat_human(1, "b", true), seat_open(2), seat_open(3)});
+    s.receive(st);
+    sync_rules_x_for_test(s);
+    CHECK(s.start(0));                                  // the rules freeze with the host's Start
+    json setup = {{"t", "yg.mu.lobby"}, {"v", 1}, {"op", "setup"}, {"mode", "ffa"}, {"rev", 4}, {"matchId", "q1"}, {"seed", 5},
+                  {"seats", {{{"seat", 0}, {"port", 0}, {"kind", "human"}, {"id", "a"}, {"name", "a"}, {"char", 2}, {"color", 0}, {"team", 0}},
+                             {{"seat", 1}, {"port", 1}, {"kind", "human"}, {"id", "b"}, {"name", "b"}, {"char", 2}, {"color", 0}, {"team", 0}}}},
+                  {"rules", {{"teams", false}, {"friendlyFire", false}, {"mode", "stock"}, {"stocks", 4}, {"minutes", 8}, {"pause", false}}},
+                  {"stage", 28}};
+    s.receive(setup);
+    json frozen = setup;
+    for (const char* k : {"t", "v", "op", "rev", "matchId"}) frozen.erase(k);
+    json mid = st; mid["rev"] = 5; mid["setup"] = frozen;
+    s.receive(mid);
+    s.match_began();
+    s.next_match();                                     // the select first ...
+    CHECK(s.can_start() == StartBlock::MatchActive);    // ... while Rooms still shows the match
+    json back = st; back["rev"] = 6;
+    s.receive(back);                                    // ... and only then the result
+    CHECK(s.can_start() != StartBlock::MatchActive);
+    CHECK(s.can_start() == StartBlock::None && s.start(0));
+  }
+
+  // ---- a guest back late: the host's next Start came while the last match was still held here, and it is the one played ----
+  for (int began = 0; began < 2; ++began) {
+    Session s(opts("b", false));
+    const auto rules_from_host = [&](int rev) {   // the host's items and damage, acknowledged: a guest freezes them with a setup
+      s.set_host_connection("test-a");
+      s.receive({{"t", "msg"}, {"from", "test-a"}, {"d", {{"kind", "mu-rules-x"}, {"v", Session::kRulesXProtocol}, {"id", "a"}, {"rev", rev}, {"x", {255, 0, 0, 0, 0, 0, 0, 0, 0, 10, 64}}}}});
+    };
+    json st = state(4, 0, {seat_human(0, "a", true), seat_human(1, "b", true), seat_open(2), seat_open(3)});
+    s.receive(st);
+    rules_from_host(1);
+    const auto setup = [&](const char* id, int rev, int stage) {
+      return json{{"t", "yg.mu.lobby"}, {"v", 1}, {"op", "setup"}, {"mode", "ffa"}, {"rev", rev}, {"matchId", id}, {"seed", 5},
+                  {"seats", {{{"seat", 0}, {"port", 0}, {"kind", "human"}, {"id", "a"}, {"name", "a"}, {"char", 2}, {"color", 0}, {"team", 0}},
+                             {{"seat", 1}, {"port", 1}, {"kind", "human"}, {"id", "b"}, {"name", "b"}, {"char", 2}, {"color", 0}, {"team", 0}}}},
+                  {"rules", {{"teams", false}, {"friendlyFire", false}, {"mode", "stock"}, {"stocks", 4}, {"minutes", 8}, {"pause", false}}},
+                  {"stage", stage}};
+    };
+    const auto with_setup = [&](json m, int rev) {
+      for (const char* k : {"t", "v", "op", "rev", "matchId"}) m.erase(k);
+      json out = st; out["rev"] = rev; out["setup"] = m; return out;
+    };
+    s.receive(setup("one", 4, 28)); s.receive(with_setup(setup("one", 4, 28), 5));
+    CHECK(s.has_setup() && s.setup().match_id == "one");
+    s.planned();
+    if (began) s.match_began();
+    json clear = st; clear["rev"] = 6; s.receive(clear);             // the room is done with the first match ...
+    s.receive(setup("two", 7, 31)); s.receive(with_setup(setup("two", 7, 31), 8));   // ... and the host starts the second
+    s.next_match();                                                  // only now is this player back on the select
+    CHECK(s.has_setup() && s.setup().match_id == "two" && s.setup().stage == 31 && s.pending_call_off().empty());
+    s.planned(); s.match_began(); s.next_match();                    // and an ordinary return lets it go as before
+    CHECK(!s.has_setup());
   }
 
   // ---- a match dropped before its splash: a state with no setup lets the setup go (the select is back);
@@ -851,6 +900,7 @@ int main() {
   {
     Session s(opts("a", false));
     Control c;
+    s.receive(state(3, 0, {seat_human(0, "a", true), seat_open(1), seat_human(2, "c", true), seat_open(3)}));
     s.receive(state(4, 0, {seat_human(0, "a", true), seat_cpu(1, 5, true), seat_human(2, "c", true), seat_open(3)}));
     sync_rules_x_for_test(s);
     c.post([](Session& x) { x.start(0); });

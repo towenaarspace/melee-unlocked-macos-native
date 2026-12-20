@@ -606,6 +606,8 @@ NetplayClient::NetplayClient(std::vector<std::string> addrs, std::vector<uint16_
     own_udp_ingress_ = std::make_unique<yougame::udp::EnetIngress>(&yougame::udp::own_udp_drops);
     own_udp_ingress_->clock = time_ms;
     own_udp_ingress_->log = [](const char* message) { host::log("%s", message); };
+    own_udp_ingress_->punch = yougame::udp::punch_replies.take();
+    own_udp_ingress_->own_player = (uint8_t)(player_idx_ + 1);
     for (int i = 0; i < remote_player_count; ++i) {
       ENetAddress addr{};
       // Room candidates are numeric IPv4, never DNS names supplied by the wire.
@@ -4239,7 +4241,7 @@ void Matchmaking::handleConnecting() {
   while (!handed_over) {
     auto st = client->GetSlippiConnectStatus();
     if (st == NetplayClient::ConnectStatus::INITIATED) {
-      std::this_thread::sleep_for(std::chrono::milliseconds(500));
+      std::this_thread::sleep_for(std::chrono::milliseconds(5));   // 500 ms held every match up to half a second past its connect
       if (state_ != OPPONENT_CONNECTING) return;
       continue;
     }

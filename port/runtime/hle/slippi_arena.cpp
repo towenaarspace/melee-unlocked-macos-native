@@ -2274,6 +2274,18 @@ void friends_home_tick() {
   slippi::native_practice::submit_launcher_friends_create(false);
 }
 
+// The Friends row itself (owner 12-19: it opened the Direct select, went back to the menu and waited 2 s, and a
+// second press started that again): the same room as friends_home_tick, asked for from the menu, so the room's select
+// is the next screen. False leaves the row its usual path.
+bool open_home_from_menu() {
+  if (kLobbyOn || g_test.on || !launcher_room.empty() || yougame::active() || !yougame::launcher() || yougame::friends_flow()) return false;
+  if (online::friends_lobby_armed() || online::arena_match_status().active || online::session_mode() >= 0) return false;
+  if (!yougame::identity().ok || yougame::identity().code.empty() || !online::watching_room().empty()) return false;
+  event("the Friends row opens this player's own Friends room");
+  slippi::native_practice::submit_launcher_friends_create(false, true);
+  return true;
+}
+
 void lobby_tick() {
   friends_home_tick();
   if (!lobby_mode()) return;
@@ -3800,6 +3812,8 @@ void publish_view() {
 }
 
 }  // namespace
+
+bool friends_home_from_menu() { return open_home_from_menu(); }
 
 // ---------------------------------------------------------------- public
 void set_launcher_room(std::string code, bool hosting, std::string ready_file) {

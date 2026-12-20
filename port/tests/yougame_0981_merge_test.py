@@ -19,7 +19,7 @@ class YouGame0981MergeTest(unittest.TestCase):
         self.assertIsNone(re.search(r"^(?:<{7}|={7}|>{7})(?: |$)", main, re.M))
         self.assertIn('#ifdef __APPLE__\n#include "../mac/cpu_check.h"\n#endif\n'
                       '#ifndef MELEE_CPU_BASELINE_NAME\n#define MELEE_CPU_BASELINE_NAME "AVX2"\n#endif', main)
-        self.assertIn('#ifdef __APPLE__\n  return mac_host::cpu_ok();\n#endif', main)
+        self.assertIn('#ifdef __APPLE__\n  return mac_host::cpu_ok();\n#else', main)
         self.assertIn('if (std::strcmp(MELEE_CPU_BASELINE_NAME, "AVX2") == 0 && !cpu_has_avx2())', main)
 
     def test_linux_compat_names_keep_c_helper_out_of_cpp_preinclude(self):

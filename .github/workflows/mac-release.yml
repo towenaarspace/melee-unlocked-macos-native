@@ -1,0 +1,113 @@
+name: Mac release
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Game release tag, including v (pinned draft or stable)
+        type: string
+        required: true
+  release:
+    types: [published]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: mac-release-${{ github.event.release.tag_name || inputs.tag }}
+  cancel-in-progress: false
+
+jobs:
+  mac:
+    if: >-
+      github.repository == 'Hero88go/melee-unlocked' &&
+      ((github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main') ||
+       (github.event_name == 'release' && !github.event.release.prerelease &&
+        startsWith(github.event.release.tag_name, 'v')))
+    runs-on: macos-15
+    environment: mac-release
+    timeout-minutes: 160
+    permissions:
+      contents: write
+    env:
+      TAG: ${{ github.event.release.tag_name || inputs.tag }}
+      REPO: Hero88go/melee-unlocked
+    steps:
+      - name: Start with the reviewed release code on main
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          ref: main
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Check out the exact release or pinned draft on main
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          revision=$(python3 -B port/mac/release_github.py resolve "$TAG")
+          [[ "$revision" =~ ^[a-f0-9]{40}$ ]]
+          git merge-base --is-ancestor "$revision" HEAD
+          git checkout --detach "$revision"
+      - name: Check draft and skip an existing Mac download
+        id: asset
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          state=$(python3 -B port/mac/release_github.py check "$TAG" "$(git rev-parse HEAD)")
+          echo "state=$state" >> "$GITHUB_OUTPUT"
+          echo "Mac download for $TAG is $state." >> "$GITHUB_STEP_SUMMARY"
+      - name: Restore pinned inputs from a private release
+        if: steps.asset.outputs.state == 'needed'
+        env:
+          GH_TOKEN: ${{ secrets.MAC_INPUT_TOKEN }}
+          INPUT_REPO: ${{ vars.MAC_INPUT_REPO }}
+          INPUT_TAG: ${{ vars.MAC_INPUT_TAG }}
+          INPUT_SHA: ${{ vars.MAC_INPUT_SHA256 }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          : "${GH_TOKEN:?Configure the read-only input token in the mac-release environment}"
+          [[ "$INPUT_REPO" =~ ^[a-zA-Z0-9_.-]+/[a-zA-Z0-9_.-]+$ ]]
+          [[ "$INPUT_TAG" =~ ^[a-zA-Z0-9][a-zA-Z0-9_.-]*$ ]]
+          [[ "$INPUT_SHA" =~ ^[0-9a-f]{64}$ ]]
+          [[ "$(gh api "repos/$INPUT_REPO" --jq .private)" == true ]]
+          gh release download "$INPUT_TAG" --repo "$INPUT_REPO" --pattern mac-build-inputs.tar.gz --dir "$RUNNER_TEMP"
+          unset GH_TOKEN
+          nice -n 15 python3 -B port/mac/release_inputs.py --restore "$RUNNER_TEMP/mac-build-inputs.tar.gz" --sha256 "$INPUT_SHA"
+      - name: Rebuild both games, the Swift launcher and the universal app
+        if: steps.asset.outputs.state == 'needed'
+        shell: bash
+        run: |
+          set -euo pipefail
+          cmake --version
+          ninja --version
+          nice -n 15 python3 -B port/mac/runner_build.py
+          export HOME="$(mktemp -d "$RUNNER_TEMP/mac-test.XXXXXXXX")"
+          mkdir -p "$HOME/bin"
+          printf '#!/bin/sh\nexit 77\n' > "$HOME/bin/curl"
+          chmod 700 "$HOME/bin/curl"
+          export PATH="$HOME/bin:$PATH" SDL_AUDIODRIVER=dummy SDL_MAC_BACKGROUND_APP=1
+          for suite in release pacing packaging; do
+            nice -n 15 python3 -B -m unittest discover -s "port/mac/tests/$suite"
+          done
+          nice -n 15 python3 -B -m unittest discover -s port/mac -p package_full_test.py
+      - name: Developer ID signing, notarization and Gatekeeper verification
+        if: steps.asset.outputs.state == 'needed'
+        env:
+          MAC_CERTIFICATE_B64: ${{ secrets.MAC_CERTIFICATE_B64 }}
+          MAC_CERTIFICATE_PASSWORD: ${{ secrets.MAC_CERTIFICATE_PASSWORD }}
+          MAC_NOTARY_KEY_B64: ${{ secrets.MAC_NOTARY_KEY_B64 }}
+          MAC_NOTARY_KEY_ID: ${{ secrets.MAC_NOTARY_KEY_ID }}
+          MAC_NOTARY_ISSUER: ${{ secrets.MAC_NOTARY_ISSUER }}
+        run: bash port/mac/runner_sign.sh
+      - name: Attach and verify only the notarized Mac ZIP
+        if: steps.asset.outputs.state == 'needed'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 -B port/mac/release_github.py attach "$TAG" "$(git rev-parse HEAD)" | tee -a "$GITHUB_STEP_SUMMARY"

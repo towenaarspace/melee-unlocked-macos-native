@@ -1,5 +1,8 @@
 // YouGame online (see yougame_link.h).
 // SPDX-License-Identifier: GPL-2.0-or-later
+#ifdef __APPLE__
+#include "../../mac/mac_desktop.h"
+#endif
 #include "host.h"
 #include "slippi_agent_lock.h"
 #include "test_env.h"
@@ -1628,10 +1631,8 @@ struct PunchPeer {
   sockaddr_in chosen{};
 };
 void send_probe(SOCKET s, const sockaddr_in& to, uint8_t type, uint64_t token, int from_port) {
-  uint8_t p[14] = {'Y', 'G', 'P', '2', type};
-  std::memcpy(p + 5, &token, 8);
-  p[13] = (uint8_t)from_port;
-  sendto(s, (const char*)p, sizeof p, 0, (const sockaddr*)&to, sizeof to);
+  const auto p = udp::probe_bytes(type, token, (uint8_t)from_port);
+  sendto(s, (const char*)p.data(), (int)p.size(), 0, (const sockaddr*)&to, sizeof to);
 }
 // Which published address a reply came from: "other" means the peer's NAT used a port its STUN
 // answer did not show (a symmetric NAT); logs name the kind, never the address.
@@ -1640,7 +1641,11 @@ const char* answered_via(const PunchPeer& p, const sockaddr_in& from) {
     if (same_addr(p.candidates[i], from)) return p.kinds[i];
   return "other";
 }
-bool punch(SOCKET s, int my_port, std::vector<PunchPeer>& peers, udp::Ingress& ingress, const std::function<bool()>& cancelled) {
+// `quick`: the one peer said its game answers probes after its punch too (cand "quick", EnetIngress::punch), and so does
+// this one: both connect at once. Every other match keeps answering here for 600 ms first, which stood on a black
+// screen before each Friends game (owner 12-20).
+bool punch(SOCKET s, int my_port, std::vector<PunchPeer>& peers, udp::Ingress& ingress, const std::function<bool()>& cancelled,
+           bool quick = false) {
   // Three machines or more (an arena match of the room's setup): each starts when it sees every seat, and those starts
   // were seconds apart in hidden runs (4 to 12 s), so a pair's 8 s windows missed each other on every retry (couch
   // doubles, 11-28). Such a match punches for 20 s; two machines keep the 8 s they always had.
@@ -1660,7 +1665,7 @@ bool punch(SOCKET s, int my_port, std::vector<PunchPeer>& peers, udp::Ingress& i
     bool all = std::all_of(peers.begin(), peers.end(), [](const PunchPeer& p) { return p.found && p.acked; });
     if (all && !done_at) done_at = now;
     // Keep answering for a moment after we are done: the other side may still be waiting for our ack.
-    if (done_at && now - done_at > 600) return true;
+    if (done_at && (quick || now - done_at > 600)) return true;
     if (cancelled()) return false;
     // Not while answering after success: a peer whose ack lands in the last 600 ms must not fail on one side only.
     if (now > deadline && !done_at) {
@@ -1735,6 +1740,7 @@ struct Room : transport::RoomState<Socket> {
   std::shared_ptr<lobby::Control> lobby_control;
   std::map<std::string, unsigned> lobby_links;
   std::string lobby_me;
+  int set_score[2] = {0, 0}, set_played = 0;   // a Friends set: this match's games so far (game_ended)
   std::atomic<bool> keep_links{false};   // stopping the pump hands the links to the adopting search
   // The Doubles home's placed match (G2): this room is the match, its home (party_home) stays parked in
   // g_parked_lobby. Back on the select (close_room Next/Lost) only this room closes; the home stays.
@@ -3603,7 +3609,7 @@ bool open_outside(const char* target) {
   return ok;
 #else
 #ifdef __APPLE__
-  const char* tool = "open";
+  const char* tool = "/usr/bin/open";
 #else
   const char* tool = "xdg-open";
 #endif
@@ -3636,8 +3642,7 @@ bool app_registered(bool staging) {
   }
   return false;
 #elif defined(__APPLE__)
-  (void)scheme;
-  return false;   // Mac: the Get YouGame row until the LaunchServices lookup lands
+  return mac_desktop::handles_scheme(scheme);   // LaunchServices: the app's Info.plist declares its link type
 #else
   bool yes = false;
   if (FILE* f = popen(("xdg-mime query default x-scheme-handler/" + scheme + " 2>/dev/null").c_str(), "r")) {
@@ -6162,7 +6167,8 @@ Match find_match(const Search& search_in, const std::function<bool()>& cancel_re
     if (cancelled()) return fail("Cancelled");
     if (friends_mode && friends::events.take_version()) return fail(friends::kVersion);
     json m;
-    const bool received = room->socket->next(m, 200);
+    // A Friends room's own presses (Start, a pick, a seat) leave with this loop: every 200 ms was slow to the touch.
+    const bool received = room->socket->next(m, lobby_route && lobby_session ? 15 : 200);
     if (cancelled()) return fail("Cancelled");
     if (received) {
       const auto& refused = update::refusal(m);
@@ -6333,11 +6339,15 @@ Match find_match(const Search& search_in, const std::function<bool()>& cancel_re
       if (t == "msg" && m.count("d") && m["d"].is_object()) {
         const json& d = m["d"];
         const std::string from = m.value("from", "");
-        if (d.value("kind", "") == "mu-cand" && d.value("v", 0) == 2 && seat_of(from) >= 0) {
+        // In a Friends room addresses come before the host's Start (send_address): another build's is left alone until
+        // a match needs it, as before.
+        const bool before_start = lobby_route && !lobby_plan;
+        if (d.value("kind", "") == "mu-cand" && d.value("v", 0) == 2 && seat_of(from) >= 0 &&
+            (!before_start || d.value("compat", "") == compat)) {
           if (d.value("compat", "") != compat) return fail("Your opponent is on a different Melee Unlocked version or mod build");
           // A player we had not heard from: answer at once. Ours may have gone out before they
-          // joined, and once we hold every address we stop sending.
-          if (!cands.count(from)) sent_at.erase(from);
+          // joined, and once we hold every address we stop sending. Another token is a new search of theirs.
+          if (!cands.count(from) || cands[from].value("token", "") != d.value("token", "")) sent_at.erase(from);
           // A seat with no YouGame links says so in its word (links:false): a links seat then plays this match
           // over own UDP, as when Rooms marks the seat. Its exchange starts again in that shape.
           if (links_hello && transport::seat_without_links(d) && no_links.insert(from).second) decide_transport();
@@ -6597,12 +6607,31 @@ Match find_match(const Search& search_in, const std::function<bool()>& cancel_re
         host::log("%s (%d players, %d CPUs, stage %d)", queued_room ? "doubles: the match room froze the setup" : "friends lobby: the host started the match",
                   built->humans, built->ports - built->humans, built->stage);
         lobby_plan = built;
+        lobby_session->planned();
         // The select shows Starting (the home's pump publishes it; the home itself never gets a setup).
         if (queued_room && search.lobby_control) search.lobby_control->set_matched(true);
         }
         }
       }
     }
+    const auto send_address = [&](const std::string& conn) {
+      if (!links_mode && !tokens.count(conn)) tokens[conn] = random64() | 1;
+      json cand = transport::candidate(links_mode, compat, me.code, my_match_id, lan_addr, external,
+                                       links_mode ? "" : hex64(tokens[conn]));
+      if (!links_mode) cand["quick"] = true;   // answers probes after its punch (EnetIngress::punch)
+      if (links_mode && relay_self) cand["relay"] = true;
+      if (!search.slippi_code.empty()) cand["slippi"] = search.slippi_code.substr(0, 16);   // the other side's Blocklist
+      if (search.chat_messages.size() == 16) cand["chat"] = chat_wire(search.chat_messages);   // its quick chat shows ours
+      if (!links_hello) cand["links"] = false;   // no YouGame links here: every seat of this match takes own UDP
+      room->socket->send({{"t", "msg"}, {"to", conn}, {"d", std::move(cand)}});
+      sent_at[conn] = now_ms();
+    };
+    // A Friends room trades addresses as people sit down, not after the host's Start: the match connects at once.
+    if (lobby_route && lobby_session && lobby_session->known() && !lobby_plan && !links_mode && udp != INVALID_SOCKET)
+      for (const auto& p : participants) {
+        const std::string conn = p.value("connectionId", "");
+        if (!conn.empty() && conn != room->me && p.value("localIndex", 0) == 0 && !sent_at.count(conn)) send_address(conn);
+      }
     if (lobby_match) lobby_view = lobby_plan ? lobby::match_roster(participants, *lobby_plan) : json::array();
     if (arena && arena_plan) {
       // Each machine by YouGame id at its setup port (the plan's own connection ids are player ids, not the room's;
@@ -6652,15 +6681,7 @@ Match find_match(const Search& search_in, const std::function<bool()>& cancel_re
         const std::string conn = p.value("connectionId", "");
         if (conn == room->me || p.value("localIndex", 0) != 0) continue;
         if (sent_at.count(conn) && now_ms() - sent_at[conn] < 1000) continue;
-        if (!links_mode && !tokens.count(conn)) tokens[conn] = random64() | 1;
-        json cand = transport::candidate(links_mode, compat, me.code, my_match_id, lan_addr, external,
-                                         links_mode ? "" : hex64(tokens[conn]));
-        if (links_mode && relay_self) cand["relay"] = true;
-        if (!search.slippi_code.empty()) cand["slippi"] = search.slippi_code.substr(0, 16);   // the other side's Blocklist
-        if (search.chat_messages.size() == 16) cand["chat"] = chat_wire(search.chat_messages);   // its quick chat shows ours
-        if (!links_hello) cand["links"] = false;   // no YouGame links here: every seat of this match takes own UDP
-        room->socket->send({{"t", "msg"}, {"to", conn}, {"d", std::move(cand)}});
-        sent_at[conn] = now_ms();
+        send_address(conn);
       }
     }
     if (!lobby_match && now_ms() - last_ping > 5000) {   // the lobby's session keeps its own (yougame_lobby.h)
@@ -6706,6 +6727,11 @@ Match find_match(const Search& search_in, const std::function<bool()>& cancel_re
     peers.push_back(peer);
   }
   const uint64_t connect_start = now_ms();   // linkReport's ms
+  bool quick_connect = !links_mode && peers.size() == 1;
+  for (const auto& kv : cands) {
+    const auto q = kv.second.find("quick");
+    if (seat_of(kv.first) >= 0 && (q == kv.second.end() || !q->is_boolean() || !q->get<bool>())) quick_connect = false;
+  }
   // Any seat without a links helper (its candidate said relay, or this one) moves the whole match onto
   // the room relay: the same datagrams, carried by the room's msg relay.
   bool relay_match = links_mode && relay_self;
@@ -6868,7 +6894,7 @@ Match find_match(const Search& search_in, const std::function<bool()>& cancel_re
       return fail(repeated && !lobby_match ? search_policy::kLinkRetry : search_policy::kLinkFailed,
                   transport::retry_link_failure(search.mode));
     }
-  } else if (!punch(udp, my_seat + 1, peers, ingress, cancelled) && !own_udp_relay()) {
+  } else if (!punch(udp, my_seat + 1, peers, ingress, cancelled, quick_connect) && !own_udp_relay()) {
     if (cancelled()) return fail("Cancelled");
     // Unranked searches again, as Slippi does when a found opponent cannot be reached. The second failure in
     // a row with the same opponent says so on screen, with what to try (own UDP has no relay to fall back on).
@@ -6915,6 +6941,10 @@ Match find_match(const Search& search_in, const std::function<bool()>& cancel_re
   // The match's ENet takes this very socket (slippi_net: yg_native_adopt_next): the NAT mapping the punch
   // opened stays, and nothing binds the port a second time.
   if (out.udp_port && udp != INVALID_SOCKET) {
+    std::vector<udp::PunchReply> replies;
+    for (const auto& peer : peers)
+      replies.push_back({{peer.chosen.sin_addr.s_addr, ntohs(peer.chosen.sin_port)}, peer.theirs, peer.mine, (uint8_t)peer.port});
+    udp::punch_replies.set(std::move(replies));
     if (const ENetSocket left = yg_native_park((ENetSocket)udp, bound_port); left != ENET_SOCKET_NULL) closesocket((SOCKET)left);
     udp = INVALID_SOCKET;
   }
@@ -6927,6 +6957,7 @@ Match find_match(const Search& search_in, const std::function<bool()>& cancel_re
     room->port_ids = lobby_plan->ids;
     room->match_id = lobby_plan->match_id;
     room->lobby = lobby_plan;
+    room->set_score[0] = room->set_score[1] = room->set_played = 0;
   }
   // A Friends lobby match plays its setup's ports (up to six in a six-seat room), the room's own size aside.
   // An arena match's setup (Pro AIs, couch players, five or six) plays its own ports; a plain one, one per fighter.
@@ -7570,6 +7601,7 @@ void game_started(int64_t rng, int stage) {
   if (g_room->arena) return;   // unrated: no begin (the arena counts its own games)
   // The Friends lobby's match began: from here a state without the setup no longer means it fell through.
   if (g_room->lobby_session) g_room->lobby_session->match_began();
+  if (g_room->set_played) return;   // a Friends set's later game: the room's match is already running
   if (g_room->queued_match) { g_room->games.start_game(g_room->match_id); g_room->games.started(g_room->match_id); return; }
   // Called on every frame 1 the game sends while it waits for the opponent: the set counts a game once.
   if (g_room->ranked) { g_room->set.start_game(ranked::game_key(rng, stage)); return; }
@@ -7591,7 +7623,10 @@ void game_ended(const GameEnd& end) {
     host::log("yougame: ranked No Contest: waiting for finalized desync/disconnect report");
     return;
   }
-  if (ranked::time_out_waits_for_report(end.end_method, end.has_placements, g_room->size)) {
+  // A Friends set in a room of more seats too: Melee's own standings call a tied time-out for the first port, the game's
+  // report calls the tie its ban screens replay.
+  const bool set_time_out = end.end_method == 1 && end.has_placements && g_room->lobby && lobby::set_games(*g_room->lobby);
+  if (set_time_out || ranked::time_out_waits_for_report(end.end_method, end.has_placements, g_room->size)) {
     host::log("yougame: time-out: the game's report names the winner");
     return;
   }
@@ -7619,6 +7654,26 @@ void game_ended(const GameEnd& end) {
     for (int i = 0; i < 6; ++i) o.placements[i] = end.placements[i];
     o.winner = end.winner; o.end_method = end.end_method; o.lras = end.lras; o.gone = end.gone;
     json result = lobby::finish_report(*g_room->lobby, o);
+    if (const int games = lobby::set_games(*g_room->lobby)) {
+      // One match for the room, from the first ban to the last game: a decided game scores, a tie is played again, and the
+      // set's last game is the result. Someone leaving (or a lost link) ends it there, as a single game ends.
+      const bool left = end.end_method == 7 || end.gone != 0;
+      const auto first = result.find("ranking");
+      const int winner = !left && first != result.end() && first->is_array() && !first->empty() && (*first)[0] == g_room->lobby->ids[1] ? 1
+                         : !left && first != result.end() && first->is_array() && !first->empty() ? 0 : -1;
+      ++g_room->set_played;
+      if (winner >= 0) ++g_room->set_score[winner];
+      const bool over = left || std::max(g_room->set_score[0], g_room->set_score[1]) >= (games + 1) / 2;
+      host::log("yougame: friends set (best of %d): game %d %s, score %d-%d, %s", games, g_room->set_played,
+                winner < 0 ? (left ? "left" : "tied") : winner ? "to player 2" : "to player 1", g_room->set_score[0], g_room->set_score[1],
+                over ? "the set is over" : "the set goes on");
+      if (!over) return;
+      if (!left) {
+        const auto& name = g_room->lobby->port[winner].name;
+        friends::events.notice((name.empty() ? "Player " + std::to_string(winner + 1) : name) + " wins the set " +
+                               std::to_string(g_room->set_score[winner]) + "-" + std::to_string(g_room->set_score[!winner]), now_ms());
+      }
+    }
     const auto ranking = result.find("ranking");   // never result["ranking"]: that would add a null one
     host::log("yougame: friends lobby result: %s, %zu ranked",
               result.value("void", false) ? "void" : result.value("draw", false) ? "draw" : "complete",

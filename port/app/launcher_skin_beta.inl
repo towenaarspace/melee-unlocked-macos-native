@@ -735,6 +735,7 @@ void beta_chat(HDC dc, const launcher::yglobby::Data& d, double rt, double rb) {
       }
     }
   }
+  struct { int line = -1; std::string id; double y = 0; } hover_bar;   // the message under the pointer, or the one being reacted to
   for (auto it = pc.lines.rbegin(); it != pc.lines.rend(); ++it) {
     const int64_t line_ms = ms_of(*it);
     if (g_pub_scroll <= 0 && !draw_newer_rooms(line_ms)) break;   // the join cards ride with the newest lines only
@@ -868,29 +869,7 @@ void beta_chat(HDC dc, const launcher::yglobby::Data& d, double rt, double rb) {
                            return is_hot(A_REACT_LINE, line_i) || is_hot(A_REACT_ADD, line_i) || is_hot(A_MSG_TRANSLATE, line_i) ||
                                   is_hot(A_MSG_REPLY, line_i) || is_hot(A_MSG_MORE, line_i); };
       if (!it->id.empty() && (bar_hot() || (g_pick_open && g_pick_react_id == it->id))) {
-        // Owner 12-14 (Discord's bar): three quick reactions, Translate, React, Reply, More (the right-click menu).
-        ctext::batch_flush(dc);   // the bar sits over the text: the text so far goes down first
-        const double cell = 26, bw = cell * 7 + 12, bx0 = right - bw, byy = y + 2 + ry;
-        box(dc, bx0, byy, bw, 26, 7, &P.raised, &P.line_strong);
-        static const char* kQuick[3] = {"\xF0\x9F\x94\xA5", "\xE2\x9D\xA4\xEF\xB8\x8F", "\xF0\x9F\x98\xAD"};   // fire, heart, crying
-        double cx = bx0 + 3;
-        auto cell_bg = [&](int act, int arg) { if (is_hot(act, arg)) fill_box(dc, cx, byy + 2, cell - 2, 22, 5, P.soft_page); };
-        for (int k = 0; k < 3; ++k) {
-          cell_bg(A_REACT_QUICK, line_i * 3 + k);
-          emoji_text_draw(dc, kQuick[k], cx + 5, byy + 5, 14);
-          hit(R(cx, byy + 2, cell - 2, 22), A_REACT_QUICK, line_i * 3 + k); cx += cell;
-        }
-        fill_box(dc, cx + 1, byy + 6, 1, 14, 0, P.line_strong); cx += 6;
-        cell_bg(A_MSG_TRANSLATE, line_i); tx(dc, L"\u6587A", cx, byy + 5, g_f12, translated_ids.count(it->id) ? P.accent : P.text2, cell - 2, DT_CENTER);
-        hit(R(cx, byy + 2, cell - 2, 22), A_MSG_TRANSLATE, line_i); cx += cell;
-        cell_bg(A_REACT_ADD, line_i); emoji_text_draw(dc, "\xF0\x9F\x99\x82", cx + 4, byy + 5, 14);
-        hit(R(cx, byy + 2, cell - 2, 22), A_REACT_ADD, line_i);
-        if (g_pick_react_id == it->id) { g_pick_x = cx; g_pick_y = byy + 28; }
-        cx += cell;
-        cell_bg(A_MSG_REPLY, line_i); tx(dc, L"\u21A9", cx, byy + 3, g_f13b, P.text2, cell - 2, DT_CENTER);
-        hit(R(cx, byy + 2, cell - 2, 22), A_MSG_REPLY, line_i); cx += cell;
-        cell_bg(A_MSG_MORE, line_i); tx(dc, L"\u22EF", cx, byy + 3, g_f13b, P.text2, cell - 2, DT_CENTER);
-        hit(R(cx, byy + 2, cell - 2, 22), A_MSG_MORE, line_i);
+        hover_bar = {line_i, it->id, y};   // drawn once every message is down (below)
       }
       if (saved) RestoreDC(dc, saved);
       if (!it->mine && !grouped)
@@ -922,6 +901,39 @@ void beta_chat(HDC dc, const launcher::yglobby::Data& d, double rt, double rb) {
     }
   }
   ctext::batch_end(dc);
+  if (hover_bar.line >= 0) {
+    // Owner 12-14 (Discord's bar): three quick reactions, Translate, React, Reply, More (the right-click menu).
+    // Owner 12-20 ("make where Discord's would appear"): at the message's top right, half of it over the message's top edge, so
+    // the name, the time and the words stay readable. Last, over the message above it, whose own hover it must not lose to.
+    const int line_i = hover_bar.line;
+    // In a narrow chat the three quick reactions are left out (React has them all): the whole bar would hide the message above.
+    const bool quick = right - x >= 380;
+    const double cell = 26, bw = quick ? cell * 7 + 12 : cell * 4 + 6, bx0 = right - bw, byy = std::clamp(hover_bar.y - 15, top + 2, std::max(top + 2, msg_bottom - 28));
+    const int saved = SaveDC(dc);
+    IntersectClipRect(dc, X(x - 6), X(top), X(right + 8), X(msg_bottom));
+    box(dc, bx0, byy, bw, 26, 7, &P.raised, &P.line_strong);
+    hit(R(bx0, byy, bw, 26), A_REACT_LINE, line_i);   // between its buttons the pointer is still on this message
+    static const char* kQuick[3] = {"\xF0\x9F\x94\xA5", "\xE2\x9D\xA4\xEF\xB8\x8F", "\xF0\x9F\x98\xAD"};   // fire, heart, crying
+    double cx = bx0 + 3;
+    auto cell_bg = [&](int act, int arg) { if (is_hot(act, arg)) fill_box(dc, cx, byy + 2, cell - 2, 22, 5, P.soft_page); };
+    for (int k = 0; quick && k < 3; ++k) {
+      cell_bg(A_REACT_QUICK, line_i * 3 + k);
+      emoji_text_draw(dc, kQuick[k], cx + 5, byy + 5, 14);
+      hit(R(cx, byy + 2, cell - 2, 22), A_REACT_QUICK, line_i * 3 + k); cx += cell;
+    }
+    if (quick) { fill_box(dc, cx + 1, byy + 6, 1, 14, 0, P.line_strong); cx += 6; }
+    cell_bg(A_MSG_TRANSLATE, line_i); tx(dc, L"\u6587A", cx, byy + 5, g_f12, translated_ids.count(hover_bar.id) ? P.accent : P.text2, cell - 2, DT_CENTER);
+    hit(R(cx, byy + 2, cell - 2, 22), A_MSG_TRANSLATE, line_i); cx += cell;
+    cell_bg(A_REACT_ADD, line_i); emoji_text_draw(dc, "\xF0\x9F\x99\x82", cx + 4, byy + 5, 14);
+    hit(R(cx, byy + 2, cell - 2, 22), A_REACT_ADD, line_i);
+    if (g_pick_react_id == hover_bar.id) { g_pick_x = cx; g_pick_y = byy + 28; }
+    cx += cell;
+    cell_bg(A_MSG_REPLY, line_i); tx(dc, L"\u21A9", cx, byy + 3, g_f13b, P.text2, cell - 2, DT_CENTER);
+    hit(R(cx, byy + 2, cell - 2, 22), A_MSG_REPLY, line_i); cx += cell;
+    cell_bg(A_MSG_MORE, line_i); tx(dc, L"\u22EF", cx, byy + 3, g_f13b, P.text2, cell - 2, DT_CENTER);
+    hit(R(cx, byy + 2, cell - 2, 22), A_MSG_MORE, line_i);
+    if (saved) RestoreDC(dc, saved);
+  }
   if (reached_oldest) {   // the oldest line is on screen: scroll no further than its top; ask YouGame for the page before
     g_pub_scroll_max = std::max(0.0, g_pub_scroll - (y - top));
     if (g_pub_scroll > g_pub_scroll_max) g_pub_scroll = g_pub_scroll_max;

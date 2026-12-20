@@ -266,7 +266,21 @@ inline Plan plan(const Setup& s_in, const std::string& me, const std::string& se
   if (s.rules.teams) {
     bool two = false;
     for (const auto& x : s.seats) if (x.pick.team != s.seats[0].pick.team) two = true;
-    if (!two) return refuse("teams with one team");
+    if (!two) {
+      // Everyone on one team (all red, ImpX 12-20: "the random teams thing"): the teams are dealt at random, as
+      // Melee does, from the room's seed, so every machine deals the same. Seats alternate red and blue in a
+      // shuffled order: 3v3, 3v2, 2v2, 2v1.
+      int order[kSeatsMax];
+      const int n = (int)s.seats.size();
+      for (int i = 0; i < n; ++i) order[i] = i;
+      uint32_t r = (uint32_t)s.seed * 2654435761u + 0x9E3779B9u;
+      for (int i = n - 1; i > 0; --i) {
+        r = r * 1664525u + 1013904223u;
+        const int j = (int)((r >> 8) % (uint32_t)(i + 1));
+        const int t = order[i]; order[i] = order[j]; order[j] = t;
+      }
+      for (int k = 0; k < n; ++k) p.port[order[k]].pick.team = k % 2;
+    }
   }
   const PortSpec& mine = p.port[p.local_port];
   if (!mine.settings_digest.empty() && !settings_digest.empty() && mine.settings_digest != settings_digest)
@@ -404,7 +418,9 @@ inline bool apply(const Plan& p, uint8_t* block, size_t size, uint32_t timer_ove
   block[0x0] = (uint8_t)((p.rules.time ? 0x12 : 0x32) & (timer_on ? 0xFF : ~0x02));
   block[0x3] = p.rules.time ? 0xCC : 0x4C;
   block[0x1] = p.rules.friendly_fire ? (uint8_t)(block[0x1] | 0x01) : (uint8_t)(block[0x1] & ~0x01);
-  block[0x2] = p.rules.pause ? (uint8_t)(block[0x2] & ~0x08) : (uint8_t)(block[0x2] | 0x08);
+  // Triples (5-6 players) never pauses: a Start pressed after losing a stock paused everyone (ImpX 12-20).
+  const bool pause = p.rules.pause && p.ports <= kSeats;
+  block[0x2] = pause ? (uint8_t)(block[0x2] & ~0x08) : (uint8_t)(block[0x2] | 0x08);
   block[0x8] = p.rules.teams ? 1 : 0;
   block[0xE] = (uint8_t)(p.stage >> 8);
   block[0xF] = (uint8_t)p.stage;
@@ -456,6 +472,25 @@ inline json match_roster(const json& participants, const Plan& p) {
     seat["slot"] = port;
     out.push_back(std::move(seat));
   }
+  return out;
+}
+
+// A Friends set (owner's pick E, 12-03: Ranked's own set flow, no second system): how many games this match's set has,
+// 0 for a single game. Two people on two machines, one against one; the room's rules carry the host's choice
+// (mu_lobby_wire.h MU_LOBBY_RX_SET_SHIFT). Any other match in the room plays as a single game.
+inline int set_games(const Plan& p) {
+  if (!p.ok || !p.rules_x_on || p.doubles || p.code_match || p.rules.teams || p.rules.squad || p.rules.meleevs ||
+      p.ports != 2 || p.humans != 2 || p.machines != 2) return 0;
+  return (int)mu_lobby_set_length(mu_lobby_rules_x_set(p.rules_x.data()));
+}
+// The bans and picks of the set's next game in place of the frozen setup's stage and fighters. The room froze the match
+// once; its later games differ only here, the same on both machines (the setup hash compares them before frame 1).
+struct SetPicks { int stage = 0; Pick port[2]; uint32_t game = 0; };
+inline Plan set_plan(const Plan& p, const SetPicks& picks) {
+  Plan out = p;
+  for (int i = 0; i < 2; ++i) { out.port[i].pick.ch = picks.port[i].ch; out.port[i].pick.color = picks.port[i].color; }
+  out.stage = picks.stage;
+  out.seed = p.seed ^ (picks.game * 0x9E3779B9u);
   return out;
 }
 

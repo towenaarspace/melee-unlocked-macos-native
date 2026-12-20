@@ -73,13 +73,13 @@ const void* mu_gr_mex_data(int index)
     ft = DP(mx->fighter);
     st = DP(mx->stage);
     switch (index) {
-    case MU_MXDT_FTINTNUM: return (const void*) (mu_uptr) meta->ft_internal;
-    case MU_MXDT_FTEXTNUM: return (const void*) (mu_uptr) meta->ft_external;
-    case MU_MXDT_FTICONNUM: return (const void*) (mu_uptr) meta->css_icons;
+    case MU_MXDT_FTINTNUM: return (const void*) MU_Z(meta->ft_internal);
+    case MU_MXDT_FTEXTNUM: return (const void*) MU_Z(meta->ft_external);
+    case MU_MXDT_FTICONNUM: return (const void*) MU_Z(meta->css_icons);
     case MU_MXDT_FTICONDATA: return menu != NULL ? DP(menu->css) : NULL;
-    case MU_MXDT_GRINTNUM: return (const void*) (mu_uptr) meta->gr_internal;
-    case MU_MXDT_GREXTNUM: return (const void*) (mu_uptr) meta->gr_external;
-    case MU_MXDT_GRICONNUM: return (const void*) (mu_uptr) meta->sss_icons;
+    case MU_MXDT_GRINTNUM: return (const void*) MU_Z(meta->gr_internal);
+    case MU_MXDT_GREXTNUM: return (const void*) MU_Z(meta->gr_external);
+    case MU_MXDT_GRICONNUM: return (const void*) MU_Z(meta->sss_icons);
     case MU_MXDT_GRICONDATA: return menu != NULL ? DP(menu->sss) : NULL;
     case MU_MXDT_GRDESC: return DP(mx->stage_desc);
     case MU_MXDT_GREXTLOOKUP: return st != NULL ? DP(st->ext) : NULL;

@@ -12,6 +12,9 @@
 #include <cstdlib>
 #include <cstring>
 #include <cwchar>
+#ifdef __APPLE__
+#include <filesystem>
+#endif
 #include <string>
 #include <sys/stat.h>
 
@@ -202,14 +205,24 @@ inline const KNOWNFOLDERID_COMPAT FOLDERID_LocalAppData{1};
 // cache, is made owner-only (0700) here, before anything is written to it.
 inline HRESULT SHGetKnownFolderPath(const KNOWNFOLDERID_COMPAT&, DWORD, HANDLE, wchar_t** out) {
   std::string base;
+#ifdef __APPLE__
+  if (const char* h = std::getenv("HOME"); h && *h) base = std::string(h) + "/Library/Application Support";   // the Mac's own
+  else return E_FAIL;
+#else
   if (const char* x = std::getenv("XDG_DATA_HOME"); x && *x == '/') base = x;
   else if (const char* h = std::getenv("HOME"); h && *h) base = std::string(h) + "/.local/share";
   else return E_FAIL;
+#endif
   const std::string ours = base + "/Melee Unlocked";
   ::mkdir(base.c_str(), 0700);
   ::mkdir(ours.c_str(), 0700);
   ::chmod(ours.c_str(), 0700);
-  const std::wstring w(base.begin(), base.end());   // the path's bytes; std::filesystem::path takes them back
+#ifdef __APPLE__
+  // The lobby reconstructs this path from wide characters when restoring a profile.
+  const auto w = std::filesystem::u8path(base).wstring();
+#else
+  const std::wstring w(base.begin(), base.end());
+#endif
   auto* p = static_cast<wchar_t*>(std::malloc((w.size() + 1) * sizeof(wchar_t)));
   if (!p) return E_FAIL;
   std::wmemcpy(p, w.c_str(), w.size() + 1);

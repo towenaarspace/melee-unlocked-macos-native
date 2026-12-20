@@ -185,8 +185,8 @@ int main() {
 
   const fs::path root = fs::temp_directory_path() /
       ("melee-crash-zip-test-" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
-  const std::string game = root.u8string() + "\\game-jugador-\xc3\xb1";
-  const std::string launcher_dir = root.u8string() + "\\launcher-\xed\x95\x9c";
+  const std::string game = root.u8string() + ::kPathSep + "game-jugador-\xc3\xb1";
+  const std::string launcher_dir = root.u8string() + ::kPathSep + "launcher-\xed\x95\x9c";
   std::error_code ec;
   const std::string guest_fault = "FATAL: guest fault: call to unmapped guest address (0000D899) in ftCo_800C0658 (800C0658); "
                                   "lr=8035E3F8 r1=804EE740, version 0.8.62\n";
@@ -202,15 +202,15 @@ int main() {
                         "[game] Cannot find symbol itPublicData.\n"
                         "  80360DE4 HSD_Index2TexCoord\n"
                         "  stack: melee_game.dll+0x14982F\n");
-  put(game + "\\melee_port_crash.txt", error);
-  put(game + "\\melee_port.log", log);
-  put(game + "\\melee_port_crash.dmp", text("PrivateTesterAlpha PRIVATE_BINARY C:/Users/PrivateTesterBeta/secret"));
-  put(launcher_dir + "\\lobby.log", text("profile PrivateTesterAlpha id PRIVATE_ID connected 192.168.1.44\n"));
-  put(game + "\\settings.ini", text("PRIVATE_SETTINGS"));
+  put(game + ::kPathSep + "melee_port_crash.txt", error);
+  put(game + ::kPathSep + "melee_port.log", log);
+  put(game + ::kPathSep + "melee_port_crash.dmp", text("PrivateTesterAlpha PRIVATE_BINARY C:/Users/PrivateTesterBeta/secret"));
+  put(launcher_dir + ::kPathSep + "lobby.log", text("profile PrivateTesterAlpha id PRIVATE_ID connected 192.168.1.44\n"));
+  put(game + ::kPathSep + "settings.ini", text("PRIVATE_SETTINGS"));
   // The launcher's logs (a Play that started no game, YouGame's connection and why it failed): its paths are
   // the player's own folders.
-  put(launcher_dir + "\\launcher.log", text("2026-11-20 16:40:01 Launch failed: Windows error 5; executable=C:\\Users\\PrivateTesterDelta\\HiddenBuild\\game.exe; directory=C:\\Users\\PrivateTesterDelta\\HiddenBuild\\MeleeUnlocked\n"));
-  put(launcher_dir + "\\launcher-yougame.log", text("2026-11-20 16:40:00 yougame: at start: not connected: YouGame answered 401: the saved sign-in has ended (Connect signs in again) (1 s)\n"));
+  put(launcher_dir + ::kPathSep + "launcher.log", text("2026-11-20 16:40:01 Launch failed: Windows error 5; executable=C:\\Users\\PrivateTesterDelta\\HiddenBuild\\game.exe; directory=C:\\Users\\PrivateTesterDelta\\HiddenBuild\\MeleeUnlocked\n"));
+  put(launcher_dir + ::kPathSep + "launcher-yougame.log", text("2026-11-20 16:40:00 yougame: at start: not connected: YouGame answered 401: the saved sign-in has ended (Connect signs in again) (1 s)\n"));
   auto files = launcher::crash::collect(game, launcher_dir);
   const std::vector<std::string> expected = {"melee_port_crash.txt", "melee_port.log", "lobby.log", "launcher.log", "launcher-yougame.log"};
   CHECK(names(files) == expected);
@@ -292,6 +292,14 @@ int main() {
   CHECK(names(entries) == std::vector<std::string>({"melee_port_crash.txt", "melee_port.log"}));
   CHECK(std::string(safe_zip.begin(), safe_zip.end()).find("PRIVATE_BINARY") == std::string::npos);
 
+#ifdef __APPLE__
+  std::vector<File> errors = {{"melee_port.stderr.log", text("renderer stopped\npassword=PRIVATE_VALUE\n")}};
+  CHECK(read_zip(launcher::crash::capped_zip(errors), entries));
+  CHECK(names(entries) == std::vector<std::string>({"melee_port.stderr.log"}));
+  const std::string cleaned(errors.front().second.begin(), errors.front().second.end());
+  CHECK(cleaned.find("renderer stopped") != std::string::npos);
+  CHECK(cleaned.find("PRIVATE_VALUE") == std::string::npos);
+#endif
   // Numeric diagnosis still fits a smaller report cap; error text survives log removal.
   std::string many;
   for (size_t i = 0; i < 2000; ++i) many += "scene: major 08 minor 00 (frame 3919)\n";

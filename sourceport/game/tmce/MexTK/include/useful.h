@@ -537,7 +537,11 @@ typedef struct SIXYLookup
 } SIXYLookup;
 
 /*** Static Vars ***/
+#if defined(__aarch64__)
+static OSInfo *os_info = (void *)0x10080000000;   /* MEM1 at 1<<40 on Apple silicon (port/mac/M2-arm64-probe.md) */
+#else
 static OSInfo *os_info = (void *)0x80000000;
+#endif
 // static int *stc_fst_totalentrynum = (void *)0x804D7284;
 extern void *mu_tmce_ref_stc_fst_totalentrynum;
 #define stc_fst_totalentrynum ((int *)((char *)mu_tmce_ref_stc_fst_totalentrynum + 0))

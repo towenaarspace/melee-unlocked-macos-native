@@ -155,7 +155,7 @@ static void skin_costume_load(int kind, int costume, const char* dat_name, const
     if (at == 0 || size < 0x20) {
         return;
     }
-    if (HSD_ArchiveParse(&c->archive, (u8*) (mu_uptr) at, size) != 0) {
+    if (HSD_ArchiveParse(&c->archive, (u8*) MU_Z(at), size) != 0) {
         memset(c, 0, sizeof(*c));
         return;
     }
@@ -591,7 +591,11 @@ static void skin_pose(Fighter* fp, MuSkinFighter* s, int borrow)
         v->rotate.x = out.v[0]; v->rotate.y = out.v[1]; v->rotate.z = out.v[2];
         v->scale.x = out.v[3]; v->scale.y = out.v[4]; v->scale.z = out.v[5];
         v->translate.x = out.v[6]; v->translate.y = out.v[7]; v->translate.z = out.v[8];
-        v->flags = (v->flags & ~JOBJ_HIDDEN) | (g->flags & JOBJ_HIDDEN);
+        /* lbAnim sets the scaling convention from the animation tree. The
+         * visual joint borrows tracks without going through lbAnim, so its
+         * file flag can be stale (notably on exported Sheik costumes). */
+        const u32 pose_flags = JOBJ_HIDDEN | JOBJ_CLASSICAL_SCALE;
+        v->flags = (v->flags & ~pose_flags) | (g->flags & pose_flags);
         /* The game turns some bones to a quaternion rotation (grabs, throws, some specials): then
          * rotate is x, y, z, w of a quaternion, not three angles, and the skin bone takes all four
          * and the flag. Read as angles, they turned the body around for the frames that used it. */

@@ -88,13 +88,17 @@ inline bool apply_stick_actions(uint32_t actions, int8_t& stick_x, int8_t& stick
 }
 
 // Box mode, for a device with Mod X or Mod Y bound (`box_mode`): the stick and C-stick made of its
-// buttons take the box's Melee coordinates (box_melee.h) in place of the full pushes above, Mod X +
-// Mod Y turns the C buttons into the D-pad, and the light and mid shield buttons press R that deep.
+// buttons take the box's Melee coordinates (box_melee.h) in place of the full pushes above, and Mod X +
+// Mod Y turns the C buttons into the D-pad. The light and mid shield buttons press R that deep in either mode.
 // `state` keeps the opposing-direction rule between polls: one per device and per reader. Returns
-// false, touching nothing, when the device is not in box mode.
+// false, touching nothing but that shield, when the device is not in box mode.
 template <class Pad> bool apply_box_actions(bool box_mode, uint32_t actions, Pad& pad, box::State& state) {
-  if (!box_mode) return false;
   auto on = [&](BindAction a) { return ((actions >> (int)a) & 1u) != 0; };
+  // The shield buttons work on their own: a box that makes its own coordinates (a Frame1) has no Mod X to bind, and
+  // Light shield and Mid shield did nothing on it.
+  const uint8_t shield = on(BindAction::MidShield) ? box::kMidShield : on(BindAction::LightShield) ? box::kLightShield : 0;
+  if (shield > pad.trig_r) pad.trig_r = shield;
+  if (!box_mode) return false;
   box::Buttons in;
   in.left = on(BindAction::SLeft); in.right = on(BindAction::SRight);
   in.down = on(BindAction::SDown); in.up = on(BindAction::SUp);
@@ -111,8 +115,6 @@ template <class Pad> bool apply_box_actions(bool box_mode, uint32_t actions, Pad
   if (r.dpad_down) pad.button |= kActionPadBit[(size_t)BindAction::DDown];
   if (r.dpad_left) pad.button |= kActionPadBit[(size_t)BindAction::DLeft];
   if (r.dpad_right) pad.button |= kActionPadBit[(size_t)BindAction::DRight];
-  const uint8_t shield = on(BindAction::MidShield) ? box::kMidShield : on(BindAction::LightShield) ? box::kLightShield : 0;
-  if (shield > pad.trig_r) pad.trig_r = shield;
   return true;
 }
 
@@ -664,7 +666,11 @@ inline PortSource effective_port_source(const std::array<PortSource, 4>& sources
   const PortSource source = sources[port];
   const bool empty_adapter = source.kind == DeviceKind::GCAdapter && !input_device_connected(source, facts);
   const bool spare = port > 0 && empty_adapter && facts.app_pads;
-  if (source.kind != DeviceKind::Keyboard && !(port == 0 && empty_adapter) && !spare)
+  // Player 1's own pad is not there: the next pad no port has plays. A box switched from DInput to XInput (a Frame1)
+  // comes back as another kind of controller, and player 1 waited for the old one while the new one only moved the
+  // settings (12-19). The choice itself is kept, so the pad takes over again when it returns.
+  const bool gone = port == 0 && !empty_adapter && source.kind != DeviceKind::None && !input_device_connected(source, facts);
+  if (source.kind != DeviceKind::Keyboard && !(port == 0 && empty_adapter) && !spare && !gone)
     return source;
   // Ports before this one that took a pad of their own already have it.
   std::array<PortSource, 4> taken = sources;
@@ -681,7 +687,7 @@ inline PortSource effective_port_source(const std::array<PortSource, 4>& sources
     if (!routed) return candidate;
   }
   // No spare pad: ports 2-4 keep their empty adapter port, never the keyboard player 1 already has.
-  return spare ? source : PortSource{DeviceKind::Keyboard, 0};
+  return spare || gone ? source : PortSource{DeviceKind::Keyboard, 0};
 }
 
 // Default: GameCube adapter port N drives game port N, as it did through 0.1.7. Port 1 falls back to
@@ -771,6 +777,7 @@ struct InputDebugSnapshot {
   PadState keyboard_pad{};
   PadState xinput_pad[4]{}, ds4_pad[4]{}, gc_pad[4]{}, swpro_pad[4]{}, hid_pad[4]{};
   uint16_t swpro_buttons[4]{};   // raw SWPRO_* bits, for the Switch Pro picture
+  uint32_t hid_buttons[4]{};     // raw HID buttons, for the box controller test
 };
 inline InputDeviceFacts input_device_facts(const InputDebugSnapshot& snapshot) {
   InputDeviceFacts facts;

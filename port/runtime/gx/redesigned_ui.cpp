@@ -735,7 +735,12 @@ uint32_t game_flags() {
 
 bool snapshot_mismatch() { return g_snap_mismatch.load(std::memory_order_relaxed); }
 
+static std::atomic<bool> g_live3d_wanted{false};
+bool live3d_wanted() { return g_live3d_wanted.load(std::memory_order_relaxed); }
+
 uint32_t effective_flags(const RenderOptions& options, bool clean_replay_active) {
+  g_live3d_wanted.store(options.redesigned_ui && !clean_replay_active && options.redesigned_ui_select && options.redesigned_ui_live3d,
+                        std::memory_order_relaxed);
   if (!options.redesigned_ui || clean_replay_active) return 0u;
   uint32_t mask = MU_RUI_FLAG_ENABLED;
   if (options.redesigned_ui_hud)    mask |= MU_RUI_FLAG_HUD;

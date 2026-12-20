@@ -52,6 +52,7 @@ static struct {
     int bounds_doors;               /* the door count those bounds were taken on (4 or 6), 0: none yet */
     unsigned sig[MU_F4_DOORS];      /* what each other door last drew from the view, 0: draw again */
     int hold[MU_F4_DOORS];
+    unsigned char door_press[MU_F4_DOORS];  /* frames left in which this player's A on the door's switch still counts */
     unsigned char kind_seen[MU_F4_DOORS];   /* each door's kind as this code last left it, 0xFF: not yet; any
                                      * other kind at the next frame is the host's own switch press */
     unsigned char partner_sent[4];
@@ -481,6 +482,19 @@ static int mu_f4_partner_start(void)
  * `ready` is vanilla's Ready to Fight delay run out (mnCharSel_804D6CF2 == 0). The Friends lobby waits for
  * it; the Doubles home never gets it (its two doors share a team, or one door is open), so the room's
  * hint alone decides there. Returns the trigger the vanilla START code sees: always none. */
+int mu_lobby_set_option(void);
+/* The host's Start begins a set: the Set row is on, and the room is two people, one against one (set_games on the host
+ * side decides for the match; anything else plays a single game from the stage select). */
+static int mu_f4_set_ready(void)
+{
+    int i, people = 0;
+    if (!mu_lobby_set_option() || mu_f4.view.rules.teams || (mu_f4.view.mode & (MU_LOBBY_M_SQUAD | MU_LOBBY_M_MELEEVS | MU_LOBBY_M_DOUBLES))) return 0;
+    for (i = 0; i < mu_f4.view.seat_count && i < MU_LOBBY_SEATS; ++i) {
+        if (mu_f4.view.seats[i].kind == MU_LOBBY_KIND_HUMAN) ++people;
+        else if (mu_f4.view.seats[i].kind != MU_LOBBY_KIND_OPEN) return 0;
+    }
+    return people == 2;
+}
 static u32 mu_friends4_css_start(u32 trigger, int ready)
 {
     if (!(trigger & HSD_PAD_START) || mu_f4.leaving) return 0;
@@ -551,11 +565,16 @@ static u32 mu_friends4_css_start(u32 trigger, int ready)
             return 0;
         }
     }
-    OSReport("friends lobby: host start, to the stage select\n");
-    {
-        const unsigned char open[2] = { MU_LOBBY_OP_STAGE_SELECT, 1 };   /* the guests go with this host */
-        if (!mu_lobby_send(open, sizeof open)) OSReport("friends lobby: stage select open not sent\n");
+    if (mu_f4_set_ready()) {   /* a set: the stage comes from the bans, so no stage select (stage 0: the room draws one, unused) */
+        const unsigned char start[2] = { MU_LOBBY_OP_START, 0 };
+        OSReport("friends lobby: host start, a set: to the stage bans\n");
+        if (mu_lobby_send(start, sizeof start)) sfxForward();
+        else lbAudioAx_80024030(3);
+        return 0;
     }
+    OSReport("friends lobby: host start, to the stage select\n");
+    /* The room is not told: while it holds the stage select open it refuses every pick (stage_select_open), so a guest
+     * who changed fighter meanwhile played the old one (12-20). The host's Start still needs everyone's pick. */
     mu_f4.leaving = 1;
     mu_lobby_css_exit(MU_LOBBY_EXIT_SSS);
     mnCharSel_804D6CF6 = 1;
@@ -1017,6 +1036,16 @@ static int mu_f4_door_shows(CSSData* css, int i, const MuLobbySeat* s)
     return s->kind == MU_LOBBY_KIND_CPU && (unsigned) p->ckind > MU_LOBBY_CHAR_MAX;
 }
 
+/* A person sat down: their hand comes out now. Melee hides an unplugged controller's hand and shows it again only from
+ * that state (3); a coin put in it first (a guest who joins before picking) lost the state, and the host never saw that
+ * player's hand for as long as the select was up (12-20). */
+static void mu_f4_hand_out(struct CSSCursorData* hand)
+{
+    if (hand->x5 != 3) return;
+    hand->x5 = 2;
+    if (hand->gobj != NULL && hand->gobj->hsd_obj != NULL) HSD_JObjClearFlagsAll(hand->gobj->hsd_obj, JOBJ_HIDDEN);
+}
+
 /* Another seat's door, from the view. */
 static void mu_f4_draw(CSSData* css, int i, const MuLobbySeat* s)
 {
@@ -1033,6 +1062,7 @@ static void mu_f4_draw(CSSData* css, int i, const MuLobbySeat* s)
         mnCharSel_8025DB34((u8) i);
         return;
     }
+    if (s->kind == MU_LOBBY_KIND_HUMAN || s->kind == MU_LOBBY_KIND_LOCAL) mu_f4_hand_out(hand);
     if (s->kind != MU_LOBBY_KIND_OPEN && (s->flags & MU_LOBBY_S_PICKED) && mu_f4_icon_of(s->pick_ch) < CSS_NONE) {
         /* The coin goes down on the fighter, as the player's own drop does (Melee's B-return helper). */
         if (hand->x5 == 1 && hand->x6 == i) hand->x5 = 2;
@@ -1256,8 +1286,9 @@ static void mu_f4_host_doors(CSSData* css, int mine)
         int cpu, level;
         if (i == mine || s->kind == MU_LOBBY_KIND_HUMAN || s->kind == MU_LOBBY_KIND_LOCAL) continue;
         if (door->p_kind == Gm_PKind_Human) {
-            if (mu_f4.kind_seen[i] == 0xFF || mu_f4.kind_seen[i] == Gm_PKind_Human) {
-                /* HMN that no press of the host's made (a door the view hasn't redrawn): draw it again. */
+            if (mu_f4.kind_seen[i] == 0xFF || mu_f4.kind_seen[i] == Gm_PKind_Human || !mu_f4.door_press[i]) {
+                /* HMN that no press of the host's made (a door the view hasn't redrawn): draw it again. The host left
+                 * and this player became the host: the seat they left read as a press, and a CPU sat down (12-20). */
                 mu_f4.sig[i] = 0;
                 continue;
             }
@@ -1364,6 +1395,7 @@ static int mu_f4_rules_same(const MuLobbyRules* a, const MuLobbyRules* b)
  * list, the Rules screen's damage ratio): to the room whenever they change. Every game in the room plays
  * them (slippi_online, the match block). */
 void fn_801640B0(u64* item_mask);
+int mu_lobby_set_option(void);   /* the host's Set row: 0 single games, 1 best of 3, 2 best of 5 (shim/mu_slippi_menu.c) */
 static void mu_f4_rules_x(void)
 {
     unsigned char req[1 + MU_LOBBY_RULES_X_SIZE];
@@ -1425,13 +1457,15 @@ static void mu_f4_rules_x(void)
     req[1] = !squad && prefs->item_freq <= 4 ? prefs->item_freq : 0xFF;
     for (i = 0; i < 8; ++i) req[2 + i] = (unsigned char) (mask >> (56 - 8 * i));
     req[10] = !squad && g->damage_ratio >= 5 && g->damage_ratio <= 20 ? g->damage_ratio : 10;
+    if (!squad && !(mu_f4.view.mode & MU_LOBBY_M_MELEEVS)) req[10] |= (unsigned char) (mu_lobby_set_option() << MU_LOBBY_RX_SET_SHIFT);
     req[11] = squad || (mu_f4.view.mode & MU_LOBBY_M_MELEEVS) || !(mu_f4.view.flags & MU_LOBBY_F_BETA) ? 0 : mu_assist_room_options();
     if (mu_f4.rules_x_sent_ok && !memcmp(mu_f4.rules_x_sent, req + 1, MU_LOBBY_RULES_X_SIZE)) return;
     if (mu_f4_send(req, sizeof req)) {
         memcpy(mu_f4.rules_x_sent, req + 1, MU_LOBBY_RULES_X_SIZE);
         mu_f4.rules_x_sent_ok = 1;
-        OSReport("friends lobby: the room plays items %s (frequency %d), damage ratio %d.%d\n",
-                 req[1] == 0xFF ? "off" : "on", req[1] == 0xFF ? -1 : (int) req[1], req[10] / 10, req[10] % 10);
+        OSReport("friends lobby: the room plays items %s (frequency %d), damage ratio %d.%d, set of %d\n",
+                 req[1] == 0xFF ? "off" : "on", req[1] == 0xFF ? -1 : (int) req[1], (req[10] & MU_LOBBY_RX_RATIO) / 10,
+                 (req[10] & MU_LOBBY_RX_RATIO) % 10, (int) mu_lobby_set_length(mu_lobby_rules_x_set(req + 1)));
     }
 }
 
@@ -1522,9 +1556,12 @@ static int mu_f4_over_door(int i, float x, float y)
 static void mu_f4_log_a(int mine)
 {
     int c, i;
+    for (i = 0; i < MU_F4_DOORS; ++i) if (mu_f4.door_press[i]) --mu_f4.door_press[i];
     for (c = 0; c < mu_f4_doors_built(); ++c) {
         struct CSSCursorData* hand = mnCharSel_804A0BC0[c];
         if (!(HSD_PadCopyStatus[c].trigger & HSD_PAD_A)) continue;
+        for (i = 0; c == mine && hand && i < mu_f4_doors_open(); ++i)
+            if (mu_f4_over_door(i, hand->xC, hand->x10)) mu_f4.door_press[i] = 4;
         OSReport("friends lobby: A on port %d, mine %d, my seat %d, view %d, flags 0x%02x, hand %s %.1f,%.1f held %d/%d\n",
                  c, mine, (int) mu_f4.view.my_seat, mu_f4.view_ok, (unsigned) mu_f4.view.flags, hand ? "at" : "none",
                  hand ? hand->xC : 0.0f, hand ? hand->x10 : 0.0f, hand ? (int) hand->x5 : -1, hand ? (int) hand->x6 : -1);
@@ -1616,7 +1653,7 @@ static void mu_f4_invite(int mine)
 /* The owner's pick KP2: X on another person's door opens its menu (shim/mu_slippi_menu.c mu_lobby_menu_think: Message,
  * and for the host Kick; the host draws it, gx/chat_overlay.cpp door_menu). X on this player's own door opens its
  * controller panel (PC1 / CM9v1: tap jump, rumble, C-stick). */
-/* Everyone's hand (the beta): this player's hand to the host each frame (CMD_YOUGAME_MENU 0x77), and the others'
+/* Everyone's hand (the beta's, for everyone since 12-19): this player's hand to the host each frame (CMD_YOUGAME_MENU 0x77), and the others'
  * back: each glides toward where its person's hand is. */
 static void mu_f4_hands(int mine)
 {
@@ -1625,7 +1662,7 @@ static void mu_f4_hands(int mine)
     unsigned int got = 0;
     struct CSSCursorData* hand = mine >= 0 && mine < 6 ? mnCharSel_804A0BC0[mine] : NULL;
     int p;
-    if (!hand || !(mu_f4.view.flags & MU_LOBBY_F_BETA) || mu_f4_doubles()) { memset(mu_f4_live_hand, 0, sizeof mu_f4_live_hand); return; }
+    if (!hand || mu_f4_doubles()) { memset(mu_f4_live_hand, 0, sizeof mu_f4_live_hand); return; }
     {
         const int x = (int) (hand->xC * 10.0f), y = (int) (hand->x10 * 10.0f);
         ask[0] = 0x77;
@@ -1703,6 +1740,7 @@ void mu_lobby_menu_open(int door, u16 held);
 int mu_lobby_menu_door(void);
 int mu_lobby_settings_open(int* cell);
 int mu_lobby_settings_take(void);
+void mu_lobby_set_option_change(int change);
 int mu_lobby_rules_take(void);   /* VR3 (shim/mu_slippi_menu.c) */
 /* LS2: the host's change to the mode, stocks (or time) or items, as its own Rules screens would make it (mu_f4_rules and
  * mu_f4_rules_x send it on), and what the panel shows, to the host to draw. */
@@ -1731,9 +1769,12 @@ static void mu_f4_settings(CSSData* css)
         } else if (cell >= 5 && cell <= 10) {
             mu_assist_set_room_options((mu_assist_room_options() | MU_ROOM_PERSONAL) ^ (1 << (cell - 5)));
             mu_f4_rules_x();
+        } else if (cell == MU_LOBBY_CELL_SET) {
+            mu_lobby_set_option_change(change);
+            mu_f4_rules_x();
         }
         OSReport("friends lobby: settings: %s changed\n",
-                 cell == 2 ? "mode" : cell == 3 ? "stocks or time" : cell == 4 ? "items" : cell <= 7 ? "movement permission" : "control permission");
+                 cell == 2 ? "mode" : cell == 3 ? "stocks or time" : cell == 4 ? "items" : cell == MU_LOBBY_CELL_SET ? "set" : cell <= 7 ? "movement permission" : "control permission");
     }
     {
         const MuLobbyRules* r = &mu_f4.view.rules;
@@ -2536,8 +2577,13 @@ static void mu_f4_texts(int mine)
     } else if (v && v->my_seat < v->seat_count && mu_lobby_menu_door() == (int) v->my_seat) {
         mu_f4_line(0, "Up Down scroll     A toggles     Left Right adjust     B closes");
     } else {
+        /* A build before sets never acknowledges rules with one in them: after a few seconds the host is told why. */
+        static int sync_frames;
+        sync_frames = hint == MU_LOBBY_HINT_RULES_SYNC && mu_lobby_set_option() ? sync_frames + 1 : 0;
         /* The host knows START goes on; the line only says what is in the way. */
-        if (v && (v->mode & MU_LOBBY_M_SQUAD) && hint == MU_LOBBY_HINT_PICK) {
+        if (sync_frames > 240) {
+            mu_f4_line(0, "Your friend needs the latest update to play a set.");
+        } else if (v && (v->mode & MU_LOBBY_M_SQUAD) && hint == MU_LOBBY_HINT_PICK) {
             unsigned n = v->my_seat < v->seat_count ? v->seats[v->my_seat].lineup_count : 0;
             if (n == 4) for (i = 0; i < v->seat_count; ++i)
                 if (v->seats[i].kind == MU_LOBBY_KIND_HUMAN && v->seats[i].lineup_count < n) n = v->seats[i].lineup_count;
@@ -3003,18 +3049,9 @@ static void mu_friends4_css_frame(void)
         HSD_GObjGXLink_80390908(curtain->entity, 4, 0xFF);
         mu_f4.curtain_made = 1;
     }
-    /* Only a seated guest with a pick follows: someone who sat down during the stage select stays here.
-     * A match that has started is never followed back there, even if the frame closing the stage select was lost. */
-    if (!mu_f4.leaving && mu_f4.view_ok && (mu_f4.view.mode & MU_LOBBY_M_STAGE_SELECT) &&
-        !(mu_f4.view.flags & (MU_LOBBY_F_HOST | MU_LOBBY_F_STARTED)) && mu_f4.view.my_seat < mu_f4_doors_built() &&
-        (mu_f4.view.seats[mu_f4.view.my_seat].flags & MU_LOBBY_S_PICKED)) {
-        OSReport("friends lobby: the host went to the stage select, following\n");
-        mu_f4.leaving = 1;
-        mu_lobby_watch_stage();
-        mnCharSel_804D6CF6 = 1;
-        mnCharSel_804D6CF2 = 0xFF;
-        gm_801A4B60();
-    }
+    /* A guest stays here while the host picks the stage, free to change fighter until the match starts, as on Slippi
+     * (owner 12-20). It used to be taken along to watch, with its pad off. A guest that puts its fighter back down
+     * makes the room refuse the host's Start, and the host is told why. */
     mine = mu_f4_mine();
     if (mu_f4.bounds_doors != mu_f4_doors_built()) {
         /* Bounds taken on the other layout (four doors, now six, or back): Melee's own for this one. */

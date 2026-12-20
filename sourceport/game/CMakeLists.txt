@@ -12,8 +12,14 @@ enable_testing()
 if(NOT CMAKE_C_COMPILER_ID STREQUAL "GNU" OR CMAKE_C_COMPILER_VERSION VERSION_LESS 14)
   message(FATAL_ERROR "melee_game needs GCC 14 or newer: scalar_storage_order, and -ffp-contract=on meaning what the standard says")
 endif()
-if(NOT CMAKE_SIZEOF_VOID_P EQUAL 8 OR NOT CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|AMD64|amd64)$")
-  message(FATAL_ERROR "melee_game requires an x86-64 target")
+# AArch64 is the native Apple silicon game (../cmake/linux-aarch64.cmake): a Linux ELF the Mac host maps at
+# 1<<40 plus the console addresses (port/mac/M2-arm64-probe.md). Everything else is x86-64.
+set(MU_AARCH64 OFF)
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_SYSTEM_PROCESSOR MATCHES "^(aarch64|arm64)$")
+  set(MU_AARCH64 ON)
+endif()
+if(NOT CMAKE_SIZEOF_VOID_P EQUAL 8 OR (NOT CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|AMD64|amd64)$" AND NOT MU_AARCH64))
+  message(FATAL_ERROR "melee_game requires an x86-64 target (or AArch64 Linux for the Apple silicon Mac)")
 endif()
 if(NOT WIN32 AND NOT CMAKE_SYSTEM_NAME STREQUAL "Linux")
   message(FATAL_ERROR "melee_game supports Windows x64 and native Linux x86-64")
@@ -89,10 +95,24 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
   add_test(NAME native_audio_map_ranges COMMAND "${Python3_EXECUTABLE}"
     "${CMAKE_CURRENT_SOURCE_DIR}/../tools/test_audio_ranges.py")
 endif()
+# x86 only: AArch64 has no MS bitfield layout to turn off, and its GCC rejects the option.
+set(MU_MS_BITFIELDS -mno-ms-bitfields)
+if(MU_AARCH64)
+  set(MU_MS_BITFIELDS "")
+  # The same game semantics as x86-64 Linux:
+  #  -fsigned-char: AArch64 Linux defaults to unsigned char, x86 is signed.
+  #  -ffixed-x18: macOS owns x18 and may change it at any time; the game must never use it.
+  #  -fno-stack-protector: no Linux TLS canary in a library the Mac host maps itself.
+  #  -mno-outline-atomics: no libgcc atomics helpers that ask glibc's getauxval for the CPU.
+  #  -fdata-sections: one section per variable, so game-linux-aarch64.ld can give each the 32-byte
+  #   alignment x86-64 GCC gives arrays (console DMA buffers rely on it).
+  target_compile_options(game_flags INTERFACE -fsigned-char -ffixed-x18 -fno-stack-protector -mno-outline-atomics
+    -fdata-sections)
+endif()
 target_compile_options(game_flags INTERFACE
   -O2 -g
   -include "${CMAKE_CURRENT_SOURCE_DIR}/include/mu_native.h"   # only C targets link game_flags
-  -mno-ms-bitfields          # the console compiler packs a u8 and a u16 bitfield into one run; the MS layout does not
+  ${MU_MS_BITFIELDS}          # the console compiler packs a u8 and a u16 bitfield into one run; the MS layout does not
   -fno-strict-aliasing       # the sources read floats through integer pointers throughout
   -fwrapv
   -fno-aggressive-loop-optimizations   # the sources read one entry past a table on a loop's last pass; GCC took that as proof the pass never runs and dropped it (Peach's third down special item)
@@ -106,7 +126,9 @@ if(MU_MATH_AUDIT)
   target_compile_definitions(game_flags INTERFACE MU_MATH_AUDIT)
 endif()
 set(MELEE_CPU_BASELINE "AVX2" CACHE STRING "Instruction set baseline, matching the host: AVX2, AVX or SSE2")
-if(MELEE_CPU_BASELINE STREQUAL "AVX2")
+if(MU_AARCH64)
+  # Every AArch64 processor has the fused multiply-add the AVX2 build relies on.
+elseif(MELEE_CPU_BASELINE STREQUAL "AVX2")
   target_compile_options(game_flags INTERFACE -mavx2 -mfma)
 elseif(MELEE_CPU_BASELINE STREQUAL "AVX")
   target_compile_options(game_flags INTERFACE -mavx)
@@ -305,6 +327,11 @@ list(APPEND SDK_SOURCES "${SDK}/os/OSAlloc.c" "${SDK}/os/OSArena.c" "${SDK}/pad/
 # Written for the hardware itself, or in its assembly; the native build has its own versions of these.
 list(REMOVE_ITEM SDK_SOURCES "${SDK}/gx/GXFifo.c" "${SDK}/mtx/psmtx.c")
 file(GLOB_RECURSE SHIM_SOURCES CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/shim/*.c")
+# The Mac port cross-compiles this ELF library with a Linux compiler, so
+# __APPLE__ is unavailable inside the game shim.
+if(CMAKE_HOST_APPLE AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
+  set_property(SOURCE shim/mu_online.c APPEND PROPERTY COMPILE_DEFINITIONS MU_MAC_HOST)
+endif()
 if(NOT MELEE_DOUBLES)
   list(REMOVE_ITEM SHIM_SOURCES "${CMAKE_CURRENT_SOURCE_DIR}/shim/mu_doubles.c"
     "${CMAKE_CURRENT_SOURCE_DIR}/shim/mu_doubles_bootstrap.c")
@@ -471,12 +498,16 @@ set(TMCE "${CMAKE_CURRENT_SOURCE_DIR}/tmce")
 get_filename_component(TMCE_TOOLCHAIN_BIN "${CMAKE_C_COMPILER}" DIRECTORY)
 # No debug info: TM-CE declares types with the decomp's names (ColorOverlay, CollData...), and the
 # layout tools (tools/tmce/gdb_decomp_info.py) must find only the decomp's in melee_game.dbg.
-set(TMCE_FLAGS -O2 -g0 -funsigned-char -fno-strict-aliasing -fwrapv -mno-ms-bitfields -mcmodel=small
+set(TMCE_FLAGS -O2 -g0 -funsigned-char -fno-strict-aliasing -fwrapv ${MU_MS_BITFIELDS} -mcmodel=small
   -fno-builtin -ffp-contract=on -w)
+if(MU_AARCH64)
+  list(APPEND TMCE_FLAGS -ffixed-x18 -fno-stack-protector -mno-outline-atomics -fdata-sections)
+endif()
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
   list(APPEND TMCE_FLAGS -fPIC -fvisibility=hidden -fno-tree-sra)
 endif()
-if(MELEE_CPU_BASELINE STREQUAL "AVX2")
+if(MU_AARCH64)
+elseif(MELEE_CPU_BASELINE STREQUAL "AVX2")
   list(APPEND TMCE_FLAGS -mavx2 -mfma)
 elseif(MELEE_CPU_BASELINE STREQUAL "AVX")
   list(APPEND TMCE_FLAGS -mavx)
@@ -515,6 +546,14 @@ foreach(ev lab lcancel ledgedash wavedash powershield dthrowknee edgeguard fc sw
 endforeach()
 set_source_files_properties(${TMCE_OBJECTS} PROPERTIES EXTERNAL_OBJECT TRUE GENERATED TRUE)
 
+# The image's console address; on arm64 macOS the same address at 1<<40.
+if(MU_AARCH64)
+  set(MU_IMAGE_BASE 0x10082800000)
+  set(MU_IMAGE_BASE_HEX 10082800000)
+else()
+  set(MU_IMAGE_BASE 0x82800000)
+  set(MU_IMAGE_BASE_HEX 82800000)
+endif()
 add_library(melee_game SHARED ${GAME_SOURCES} ${LIBC_SOURCES} ${SDK_SOURCES} ${SHIM_SOURCES} $<TARGET_OBJECTS:sdk_math>
   ${TMCE_OBJECTS})
 add_dependencies(melee_game mu_rank_badge_assets)
@@ -530,8 +569,16 @@ if(WIN32)
   target_link_options(melee_game PRIVATE -Wl,--image-base,0x82800000)
 else()
   target_link_libraries(melee_game PRIVATE m)
+  if(MU_AARCH64)
+    # macOS on Apple silicon uses 16 KB pages: no two segments with different protections may share one.
+    # A full link script (not an addition to the default): it also aligns data as x86-64 GCC does.
+    set(MU_ELF_LAYOUT "${CMAKE_CURRENT_SOURCE_DIR}/../cmake/game-linux-aarch64.ld")
+    target_link_options(melee_game PRIVATE -Wl,-Ttext-segment=${MU_IMAGE_BASE} "-Wl,-T,${MU_ELF_LAYOUT}"
+      -Wl,-z,max-page-size=0x4000 -Wl,-z,common-page-size=0x4000)
+  else()
   set(MU_ELF_LAYOUT "${CMAKE_CURRENT_SOURCE_DIR}/../cmake/game-linux-layout.ld")
   target_link_options(melee_game PRIVATE -Wl,-Ttext-segment=0x82800000 "-Wl,-T,${MU_ELF_LAYOUT}")
+  endif()
   set_property(TARGET melee_game APPEND PROPERTY LINK_DEPENDS "${MU_ELF_LAYOUT}")
   add_test(NAME native_elf_game_load COMMAND "${Python3_EXECUTABLE}"
     "${CMAKE_CURRENT_SOURCE_DIR}/../tools/check_elf_load.py" $<TARGET_FILE:melee_game>)
@@ -553,10 +600,10 @@ add_custom_command(TARGET melee_game POST_BUILD
   COMMAND "${CMAKE_OBJCOPY}" --only-keep-debug $<TARGET_FILE:melee_game> $<TARGET_FILE_DIR:melee_game>/melee_game.dbg
   COMMAND "${CMAKE_OBJCOPY}" --strip-debug --add-gnu-debuglink=$<TARGET_FILE_DIR:melee_game>/melee_game.dbg $<TARGET_FILE:melee_game>
   COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/../tools/check_game_image.py"
-          $<TARGET_FILE:melee_game> --base 0x82800000
+          $<TARGET_FILE:melee_game> --base ${MU_IMAGE_BASE}
   # The sound driver's whole state, left out of rollback snapshots as a console savestate does.
   COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/../../tools/snapshot_audio_ranges.py"
-          "${CMAKE_CURRENT_BINARY_DIR}/melee_game.map" 82800000 $<TARGET_FILE_DIR:melee_game>/melee_game.snapexcl
+          "${CMAKE_CURRENT_BINARY_DIR}/melee_game.map" ${MU_IMAGE_BASE_HEX} $<TARGET_FILE_DIR:melee_game>/melee_game.snapexcl
           $<TARGET_FILE:melee_game>
   VERBATIM)
 

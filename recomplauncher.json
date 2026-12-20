@@ -31,7 +31,8 @@
   "start": {
     "program": [
       "melee_source.exe",
-      "melee_source"
+      "melee_source",
+      "MeleeUnlocked.app/Contents/MacOS/MeleeUnlocked"
     ],
     "args": [
       "--iso",
@@ -40,5 +41,21 @@
   },
   "saves": [
     "{install}/User/GC"
-  ]
+  ],
+  "system": {
+    "windows": {
+      "version": "10"
+    },
+    "macos": {
+      "version": "15",
+      "minimum": {
+        "os": "macOS 15 or newer",
+        "cpu": "Apple silicon (M1 or newer), or an Intel Mac with AVX2 and FMA"
+      }
+    },
+    "minimum": {
+      "os": "Windows 10 or 11 64-bit, or 64-bit Linux",
+      "cpu": "Any 64-bit Intel or AMD processor. Without AVX2 the game uses its build for older processors, downloaded once."
+    }
+  }
 }

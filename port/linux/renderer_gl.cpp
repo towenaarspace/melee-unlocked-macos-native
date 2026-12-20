@@ -33,6 +33,10 @@
 #include <OpenGL/gl3.h>
 #include <OpenGL/gl3ext.h>
 #include "../mac/platform_paths.h"
+#include "../mac/backlog.h"
+#ifdef GX_PC_SETTINGS
+#include "../runtime/host/host.h"
+#endif
 #else
 #include <GL/glew.h>
 #endif
@@ -228,7 +232,19 @@ template <class T> struct GlValue {
     value = next; known = true; return true;
   }
 };
+constexpr bool save_efb_for_capture() {
+#ifdef __APPLE__
+#ifdef GX_PC_SETTINGS
+  // Mac window captures read the finished picture before swapping.
+  return false;
+#endif
+#endif
+  return true;  // The standalone capture tool reads the EFB after the final clear.
+}
 struct EmittedState {
+#ifdef __APPLE__
+  GlValue<GLuint> framebuffer;
+#endif
   GlValue<GLuint> program, vao;
   GlValue<GLenum> active_texture;
   std::array<GlValue<GLuint>, 8> textures, samplers;
@@ -295,14 +311,16 @@ class Renderer final : public gx::Backend {
     glFramebufferTexture2D(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_TEXTURE_2D, depth_, 0);
     if (glCheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE) throw std::runtime_error("OpenGL EFB is incomplete");
     glClearColor(0, 0, 0, 1); glClearDepth(0); glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
-    glGenTextures(1, &last_color_); glBindTexture(GL_TEXTURE_2D, last_color_);
-    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, width_, height_, 0, GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAX_LEVEL, 0);
-    glGenFramebuffers(1, &last_frame_); glBindFramebuffer(GL_FRAMEBUFFER, last_frame_);
-    glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, last_color_, 0);
-    if (glCheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE) throw std::runtime_error("OpenGL capture framebuffer is incomplete");
+    if constexpr (save_efb_for_capture()) {
+      glGenTextures(1, &last_color_); glBindTexture(GL_TEXTURE_2D, last_color_);
+      glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, width_, height_, 0, GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
+      glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+      glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+      glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAX_LEVEL, 0);
+      glGenFramebuffers(1, &last_frame_); glBindFramebuffer(GL_FRAMEBUFFER, last_frame_);
+      glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, last_color_, 0);
+      if (glCheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE) throw std::runtime_error("OpenGL capture framebuffer is incomplete");
+    }
     GLuint cv = compile_gl(GL_VERTEX_SHADER, R"(#version 450 core
 out vec2 uv;
 uniform vec4 source_rect;
@@ -329,6 +347,11 @@ void main() {
 #endif
     start_cache_saver();
 #ifdef __APPLE__
+#ifdef GX_PC_SETTINGS
+    // A video export cannot redraw a frame after a missing shader finishes.
+    // Compile cold programs before drawing them. Gameplay stays asynchronous.
+    if (gx::RenderOptions::force_clean_replays().load()) sync_shaders_ = true;
+#endif
     const bool saved_sync = sync_shaders_;
     if (prewarm_only) sync_shaders_ = true;   // finish translations now; this run has no later frames
 #endif
@@ -344,7 +367,7 @@ void main() {
 #ifdef __APPLE__
     boot_prewarm_ = false;
     std::fprintf(stderr, "opengl: shader translation %s; frame compile budget %.1f ms\n",
-                 sync_shaders_ ? "synchronous (diagnostic)" : "asynchronous (one worker)", compile_budget_ms_);
+                 sync_shaders_ ? "synchronous" : "asynchronous (one worker)", compile_budget_ms_);
 #endif
   }
   gx::PrewarmStats prewarm_stats() const override {
@@ -405,10 +428,75 @@ void main() {
   void submit_frame(const gx::Frame& frame) override { submit_frame(frame, nullptr); }
   void set_hooks(Hooks hooks) { hooks_ = std::move(hooks); }
   const gx::RenderOptions* presentation_options() const override { return hooks_.options; }
+#ifdef __APPLE__
+#ifdef GX_PC_SETTINGS
+  void set_submit_cancel(const std::function<bool()>* cancel) override { cancel_ = cancel; }
+  bool submit_cancelled() const override { return cancelled_; }
+  double submit_cancel_time() const override { return cancel_time_; }
+  bool cancel_repeat() {
+    if (!cancel_ || !(*cancel_)() || gx::gx_capture_request()) return false;
+    cancelled_ = true;
+    cancel_time_ = host::now_seconds();
+    return true;
+  }
+#endif
+#endif
+  void upload_vertices(const gx::Frame& frame, const gx::DrawMatrices* overrides, size_t draws) {
+    size_t original_count = frame.vertices.size();
+#ifdef __APPLE__
+    if (!overrides && draws < frame.draws.size())
+      original_count = mac_gl::vertex_prefix(frame, draws);
+#endif
+    vertex_offsets_.assign(draws, 0);
+    size_t total_count = original_count;
+    if (overrides) for (size_t i = 0; i < draws; ++i)
+      if (overrides[i].vertices) { vertex_offsets_[i] = total_count; total_count += frame.draws[i].vertex_count; }
+    {
+      GlProbeScope vertex_probe(probe_.slot(probe_.buffers));
+      if (probe_.on) probe_.vs_bytes = total_count * sizeof(gx::Vertex);
+      glBindBuffer(GL_ARRAY_BUFFER, vertices_);
+#ifdef __APPLE__
+      // When no poses were appended, the vertices are already contiguous.
+      if (original_count && total_count == original_count) {
+        glBufferData(GL_ARRAY_BUFFER, original_count * sizeof(gx::Vertex), frame.vertices.data(), GL_STREAM_DRAW);
+      } else if (total_count > original_count) {
+        // Upload the base geometry and all interpolated effects together. On
+        // macOS, successive subrange writes can stall on the previous draw.
+        vertex_stream_.clear();
+        vertex_stream_.reserve(total_count);
+        vertex_stream_.insert(vertex_stream_.end(), frame.vertices.begin(), frame.vertices.end());
+        for (size_t i = 0; i < draws; ++i) {
+          const auto* pose = overrides[i].vertices;
+          if (pose) vertex_stream_.insert(vertex_stream_.end(), pose, pose + frame.draws[i].vertex_count);
+        }
+        glBufferData(GL_ARRAY_BUFFER, vertex_stream_.size() * sizeof(gx::Vertex), vertex_stream_.data(), GL_STREAM_DRAW);
+      } else
+#endif
+      {
+        glBufferData(GL_ARRAY_BUFFER, total_count * sizeof(gx::Vertex), nullptr, GL_STREAM_DRAW);
+        if (original_count) glBufferSubData(GL_ARRAY_BUFFER, 0, original_count * sizeof(gx::Vertex), frame.vertices.data());
+        if (overrides) for (size_t i = 0; i < draws; ++i)
+          if (overrides[i].vertices) glBufferSubData(GL_ARRAY_BUFFER, vertex_offsets_[i] * sizeof(gx::Vertex), frame.draws[i].vertex_count * sizeof(gx::Vertex), overrides[i].vertices);
+      }
+    }
+    glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, indices_);
+    glBindBufferBase(GL_UNIFORM_BUFFER, 0, uniform_[0]); glBindBufferBase(GL_UNIFORM_BUFFER, 1, uniform_[1]);
+  }
   void submit_frame(const gx::Frame& frame, const gx::DrawMatrices* overrides) override {
 #ifdef MELEE_LINUX_X11_EMBED
     int drawable_w = 0, drawable_h = 0;
     if (hooks_.drawable_size && !hooks_.drawable_size(&drawable_w, &drawable_h)) return;
+#endif
+#ifdef __APPLE__
+#ifdef GX_PC_SETTINGS
+    cancelled_ = false;
+    cancel_time_ = 0;
+    // Only the threaded backend arms this hook, for a duplicate of a frame
+    // already shown. A stale repeat before any GL work leaves no state behind.
+    const bool repeating = cancel_ && !skip_ && hooks_.options && hooks_.options->capture_path.empty()
+                           && !hooks_.options->flicker_scan && !gx::texpack::dumping();
+    if (repeating && cancel_repeat()) return;
+#endif
 #endif
     source_retrace_ = frame.source_retrace; // Includes shader work before drawing and after the swap.
 #ifdef __APPLE__
@@ -448,40 +536,21 @@ void main() {
     }
     apply_msaa(hooks_.options ? hooks_.options->msaa : 1);
     ++sequence_; bind_vertex_array(vao_);
-    const size_t original_count = frame.vertices.size();
-    vertex_offsets_.assign(frame.draws.size(), 0);
-    size_t total_count = original_count;
-    if (overrides) for (size_t i = 0; i < frame.draws.size(); ++i)
-      if (overrides[i].vertices) { vertex_offsets_[i] = total_count; total_count += frame.draws[i].vertex_count; }
-    { GlProbeScope vertex_probe(probe_.slot(probe_.buffers));
 #ifdef __APPLE__
-    if (probe_.on) probe_.vs_bytes = total_count * sizeof(gx::Vertex);
-    glBindBuffer(GL_ARRAY_BUFFER, vertices_);
-    if (total_count == original_count) {
-      glBufferData(GL_ARRAY_BUFFER, original_count*sizeof(gx::Vertex),frame.vertices.data(),GL_STREAM_DRAW);
-    } else {
-      packed_vertices_.resize(total_count*sizeof(gx::Vertex));
-      if(original_count) std::memcpy(packed_vertices_.data(),frame.vertices.data(),original_count*sizeof(gx::Vertex));
-      for(size_t i=0;i<frame.draws.size();++i) if(overrides[i].vertices)
-        std::memcpy(packed_vertices_.data()+vertex_offsets_[i]*sizeof(gx::Vertex),overrides[i].vertices,frame.draws[i].vertex_count*sizeof(gx::Vertex));
-      glBufferData(GL_ARRAY_BUFFER, packed_vertices_.size(),packed_vertices_.data(),GL_STREAM_DRAW);
-    }
-    }
+    static const bool full_backlog = host::test_env::getenv("MELEE_BACKLOG_FULL") != nullptr;
+    bool prune = skip_ && !full_backlog;
+#ifdef GX_PC_SETTINGS
+    if (gx::texpack::dumping()) prune = false;
+#endif
+    const auto plan = mac_gl::backlog_plan(frame, prune);
+    if (plan.draws) upload_vertices(frame, overrides, plan.draws);
 #else
-    if (probe_.on) probe_.vs_bytes = total_count * sizeof(gx::Vertex);
-    glBindBuffer(GL_ARRAY_BUFFER, vertices_);
-    glBufferData(GL_ARRAY_BUFFER, total_count * sizeof(gx::Vertex), nullptr, GL_STREAM_DRAW);
-    if (original_count) glBufferSubData(GL_ARRAY_BUFFER, 0, original_count * sizeof(gx::Vertex), frame.vertices.data());
-    if (overrides) for (size_t i = 0; i < frame.draws.size(); ++i)
-      if (overrides[i].vertices) glBufferSubData(GL_ARRAY_BUFFER, vertex_offsets_[i] * sizeof(gx::Vertex), frame.draws[i].vertex_count * sizeof(gx::Vertex), overrides[i].vertices);
-    }
-    glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, indices_);
-    glBindBufferBase(GL_UNIFORM_BUFFER, 0, uniform_[0]); glBindBufferBase(GL_UNIFORM_BUFFER, 1, uniform_[1]);
+    upload_vertices(frame, overrides, frame.draws.size());
 #endif
     gx::set_main_projection(gx::frame_scene_draw(frame));
     gx::set_css_scene(gx::video_bg::learning::scene_slot(frame.scene_major, frame.scene_minor) == 0);   // the character select, as Direct3D decides it
 #ifdef __APPLE__
-    prepare_draws(frame,overrides);
+    if (plan.draws) upload_frame_draws(frame, overrides, plan.draws);
 #endif
 #ifdef GX_PC_SETTINGS
     // Menu video backgrounds: the character select's video goes in after Melee's untextured
@@ -493,9 +562,27 @@ void main() {
     const bool css_fullscreen = fullscreen && fullscreen_slot == 0 && screen;
     unsigned leading_untextured = 0;
     bool background_drawn = false;
+#ifdef __APPLE__
+    const size_t cut = repeating && !fullscreen && !gx::texpack::dumping()
+                     ? mac_gl::cancel_from(frame) : frame.commands.size();
 #endif
-    for (const auto& command : frame.commands) {
+#endif
+    for (size_t i = 0; i < frame.commands.size(); ++i) {
+      const auto& command = frame.commands[i];
+#ifdef __APPLE__
+#ifdef GX_PC_SETTINGS
+      // The remaining draws are covered by the final clear. All texture
+      // copies have completed and no presentation has happened yet.
+      if (i >= cut && ((i & 7) == 0 || i + 1 == frame.commands.size()) && cancel_repeat()) {
+        clear(frame.copies.at(frame.commands.back().index));
+        break;
+      }
+#endif
+#endif
       if (command.kind == gx::FrameCommand::Draw) {
+#ifdef __APPLE__
+        if (i >= plan.commands) continue;
+#endif
         const auto& dc = frame.draws.at(command.index);
 #ifdef GX_PC_SETTINGS
         if (css_fullscreen && !background_drawn) {
@@ -509,12 +596,7 @@ void main() {
         }
         draw_video_slot_ = -1;
 #endif
-#ifdef __APPLE__
-        draw(frame, dc, command.index);
-#else
         draw(frame, dc, overrides ? overrides + command.index : nullptr, vertex_offsets_[command.index]);
-#endif
-
 #ifdef GX_PC_SETTINGS
         if (fullscreen && screen && fullscreen_slot == 1 && draw_video_slot_ == 1 && !background_drawn) {
           draw_video_layer(fullscreen, fullscreen_slot, *screen);
@@ -530,17 +612,20 @@ void main() {
     }
     trim();
 #ifdef __APPLE__
+    // Catch-up frames still draw to the EFB. Submit those commands even when
+    // there is no swap, so they do not all land on the next visible frame.
+    if (skip_ || submit_cancelled()) glFlush();
     report_skips(false);
     if (probe_.on) {
       probe_.total = milliseconds(probe_start);
       if (probe_.total > 20 || sequence_ % 60 == 0)
-        std::fprintf(stderr, "glcost: seq=%llu scene=%02X:%02X match=%u total=%.3f compile=%.3f attrib=%.3f texture=%.3f buffers=%.3f draw=%.3f copy=%.3f swap=%.3f prewarm=%.3f draws=%llu uploads=%llu copy_allocs=%llu vertex_bytes=%llu index_bytes=%llu programs=%zu pending=%zu\n",
+        std::fprintf(stderr, "glcost: seq=%llu scene=%02X:%02X match=%u total=%.3f compile=%.3f attrib=%.3f texture=%.3f buffers=%.3f draw=%.3f copy=%.3f swap=%.3f prewarm=%.3f draws=%llu uploads=%llu copy_allocs=%llu vertex_bytes=%llu index_bytes=%llu programs=%zu pending=%zu retrace=%u skipped=%d pruned=%zu\n",
           (unsigned long long)sequence_, frame.scene_major, frame.scene_minor, frame.source_match_frame,
           probe_.total, compile_spent_ms_, probe_.attrib, probe_.texture, probe_.buffers, probe_.draw,
           probe_.copy, probe_.swap, probe_.prewarm, (unsigned long long)probe_.draws,
           (unsigned long long)probe_.uploads, (unsigned long long)probe_.copy_allocs,
           (unsigned long long)probe_.vs_bytes, (unsigned long long)probe_.index_bytes,
-          programs_.size(), compile_pending_.size());
+          programs_.size(), compile_pending_.size(), unsigned(frame.source_retrace), int(skip_), frame.draws.size() - plan.draws);
     }
 #endif
   }
@@ -591,6 +676,9 @@ void main() {
     resolve_msaa();
     // XFB submission can clear the EFB immediately. Preserve the displayed
     // source before that clear so an end-of-run capture shows the actual frame.
+#ifdef __APPLE__
+    invalidate_state();
+#endif
     glBindFramebuffer(GL_READ_FRAMEBUFFER, have_last_ ? last_frame_ : efb_);
     std::vector<uint8_t> pixels(static_cast<size_t>(width_) * height_ * 3);
     glPixelStorei(GL_PACK_ALIGNMENT, 1); glReadPixels(0, 0, width_, height_, GL_RGB, GL_UNSIGNED_BYTE, pixels.data());
@@ -738,7 +826,7 @@ void main() {
     shader_log("opengl: shader seed added %zu shaders and %zu program recipes", copied, added);
   }
   // Every recorded program is built again at start. macOS keeps no program binaries, so a big cache (or the shipped
-  // seed) would hold the first frame for seconds: there the start builds what fits in MELEE_PREWARM_BOOT_MS (500),
+  // seed) would hold the first frame for seconds: there the start builds what fits in MELEE_PREWARM_BOOT_MS (2500),
   // the player's own programs first, and the rest are built between frames, MELEE_PREWARM_FRAME_MS (4) per frame.
   // Missing translations are queued; ready GLSL shares the per-frame compile budget. Elsewhere all recipes are visited at start.
   void prewarm(bool prewarm_only) {
@@ -751,7 +839,9 @@ void main() {
       saved_recipes_ = recipes_.size();
     }
     pending_ = recipes_; pending_next_ = 0;
-    const double boot_ms = prewarm_only ? std::numeric_limits<double>::max() : env_ms("MELEE_PREWARM_BOOT_MS", 500);
+    // Leave room for the bundled 3x and 4x programs to link before gameplay.
+    // A larger user cache still resumes incrementally after the first swap.
+    const double boot_ms = prewarm_only ? std::numeric_limits<double>::max() : env_ms("MELEE_PREWARM_BOOT_MS", 2500);
     const size_t count = pending_.size();
     const double ms = prewarm_some(boot_ms);
     shader_log("opengl: prewarmed %zu programs from %zu recipes before guest startup in %.1f ms%s%s",
@@ -1269,56 +1359,7 @@ void main() {
       glSamplerParameterf(s, GL_TEXTURE_MAX_ANISOTROPY_EXT, float(std::clamp(anisotropy_applied_, 1, 16)));
     samplers_.emplace(key, s); return s;
   }
-#ifdef __APPLE__
-  struct Range { size_t offset; GLsizei count; GLenum mode; };
-  std::vector<Range> ranges_;
-  std::vector<unsigned char> packed_vertices_, vs_bytes_, ps_bytes_;
-  size_t vs_stride_ = 0, ps_stride_ = 0;
-
-  // Build one stream per buffer. Each draw binds an aligned slice, preserving GX draw order.
-  void prepare_draws(const gx::Frame& frame,const gx::DrawMatrices* overrides) {
-    GlProbeScope cost(probe_.slot(probe_.buffers));
-    if(!vs_stride_) {
-      GLint a=1; glGetIntegerv(GL_UNIFORM_BUFFER_OFFSET_ALIGNMENT,&a);
-      auto aligned=[a](size_t n){return (n+a-1)/a*a;};
-      vs_stride_=aligned(sizeof(gx::VSConstants)); ps_stride_=aligned(sizeof(gx::PSConstants));
-    }
-    const size_t n=frame.draws.size();
-    ranges_.resize(n); vs_bytes_.resize(n*vs_stride_); ps_bytes_.resize(n*ps_stride_);
-    index_scratch_.clear();
-    for(size_t slot=0;slot<n;++slot) {
-      const auto& dc=frame.draws[slot];
-      auto vertex_override=vertex_offsets_[slot];
-      gx::VSConstants vc{}; gx::PSConstants pc{};
-      gx::fill_vs_constants(dc,vc,scale_,overrides?overrides+slot:nullptr);
-      gx::fill_ps_constants(dc,pc,scale_);
-      std::memcpy(vs_bytes_.data()+slot*vs_stride_,&vc,sizeof vc);
-      std::memcpy(ps_bytes_.data()+slot*ps_stride_,&pc,sizeof pc);
-      const size_t first=index_scratch_.size();
-      gx::DrawTopology topology = gx::DrawTopology::Unsupported;
-      if (dc.segment_count) {
-        for (uint32_t i = 0; i < dc.segment_count; ++i) {
-          const auto& seg = frame.segments.at(dc.first_segment + i);
-          const uint32_t base = vertex_override ? uint32_t(vertex_override + seg.first_vertex - dc.first_vertex) : seg.first_vertex;
-          topology = gx::append_segment_indices(index_scratch_, seg.primitive, seg.vertex_count, base);
-        }
-      } else topology = gx::append_segment_indices(index_scratch_, dc.primitive, dc.vertex_count, vertex_override ? uint32_t(vertex_override) : dc.first_vertex);
-      ranges_[slot]={first*sizeof(uint32_t),GLsizei(index_scratch_.size()-first),
-                     GLenum(topology==gx::DrawTopology::Lines?GL_LINES:GL_TRIANGLES)};
-    }
-    if(!n) return;
-    if(probe_.on) probe_.index_bytes=index_scratch_.size()*sizeof(uint32_t);
-    glBindBuffer(GL_ELEMENT_ARRAY_BUFFER,indices_);
-    glBufferData(GL_ELEMENT_ARRAY_BUFFER,index_scratch_.size()*sizeof(uint32_t),index_scratch_.data(),GL_STREAM_DRAW);
-    glBindBuffer(GL_UNIFORM_BUFFER,uniform_[0]);
-    glBufferData(GL_UNIFORM_BUFFER,vs_bytes_.size(),vs_bytes_.data(),GL_STREAM_DRAW);
-    glBindBuffer(GL_UNIFORM_BUFFER,uniform_[1]);
-    glBufferData(GL_UNIFORM_BUFFER,ps_bytes_.size(),ps_bytes_.data(),GL_STREAM_DRAW);
-  }
-  void draw(const gx::Frame& frame, const gx::DrawCall& dc, size_t slot) {
-#else
   void draw(const gx::Frame& frame, const gx::DrawCall& dc, const gx::DrawMatrices* matrices, size_t vertex_override) {
-#endif
     if (gx::skip_for_effects(effects_filter_, dc)) return;
     if (gx::skip_for_lightweight(lightweight_filter_, frame, dc)) return;   // "Lightweight" 2+: scenery behind the play plane
     GLuint p = program(dc);
@@ -1330,7 +1371,12 @@ void main() {
 #endif
       return;   // its shader is still being translated
     }
+#ifdef __APPLE__
+    use_program(p); attributes(p);
+    if (emitted_.framebuffer.changed(draw_fbo())) glBindFramebuffer(GL_FRAMEBUFFER, draw_fbo());
+#else
     use_program(p); attributes(p); glBindFramebuffer(GL_FRAMEBUFFER, draw_fbo());
+#endif
     const float* vp = reinterpret_cast<const float*>(&dc.xf_regs[0x1A]);
     float x = (vp[3] - vp[0] - 342) * scale_, y = (vp[4] + vp[1] - 342) * scale_;
     float w = vp[0] * 2 * scale_, h = -vp[1] * 2 * scale_;
@@ -1340,10 +1386,14 @@ void main() {
     float znear = std::clamp(1 - vp[5] / 16777216.0f, 0.0f, 1.0f), zfar = std::clamp(1 - (vp[5] - vp[2]) / 16777216.0f, 0.0f, 1.0f);
     if (zfar < znear) std::swap(zfar, znear);
     if (emitted_.depth_range.changed({znear, zfar})) glDepthRange(znear, zfar);
+#ifdef __APPLE__
+    const auto [l, t, r, b] = mac_gl::scissor(dc);
+#else
     const auto tl = dc.bp.reg[gx::BP_SCISSORTL], br = dc.bp.reg[gx::BP_SCISSORBR], so = dc.bp.reg[gx::BP_SCISSOROFFSET];
     const int ox = gx::bits(so, 0, 10) * 2 - 342, oy = gx::bits(so, 10, 10) * 2 - 342;
     const int l = std::clamp(int(gx::bits(tl, 12, 12)) - ox - 342, 0, gx::EFB_WIDTH), t = std::clamp(int(gx::bits(tl, 0, 12)) - oy - 342, 0, gx::EFB_HEIGHT);
     const int r = std::clamp(int(gx::bits(br, 12, 12)) - ox - 341, 0, gx::EFB_WIDTH), b = std::clamp(int(gx::bits(br, 0, 12)) - oy - 341, 0, gx::EFB_HEIGHT);
+#endif
     if (r <= l || b <= t) return;
     capability(emitted_.scissor, GL_SCISSOR_TEST, true);
     const std::array<GLint, 4> rect{l * scale_, height_ - b * scale_, (r - l) * scale_, (b - t) * scale_};
@@ -1373,12 +1423,13 @@ void main() {
       if (emitted_.cull_face.changed(face)) glCullFace(face);
     }
 #ifdef __APPLE__
-    const auto& range = ranges_[slot];
-    if(!range.count) return;
-    {
-      GlProbeScope cost(probe_.slot(probe_.buffers));
-      glBindBufferRange(GL_UNIFORM_BUFFER,0,uniform_[0],slot*vs_stride_,sizeof(gx::VSConstants));
-      glBindBufferRange(GL_UNIFORM_BUFFER,1,uniform_[1],slot*ps_stride_,sizeof(gx::PSConstants));
+    // The frame's constants and indices went up in one upload each (upload_frame_draws): bind this draw's slices.
+    const size_t slot = size_t(&dc - frame.draws.data());
+    const DrawRange& range = draw_ranges_[slot];
+    if (!range.count) return;
+    { GlProbeScope cost(probe_.slot(probe_.buffers));
+    glBindBufferRange(GL_UNIFORM_BUFFER, 0, uniform_[0], range.vs_offset, sizeof(gx::VSConstants));
+    glBindBufferRange(GL_UNIFORM_BUFFER, 1, uniform_[1], slot * ps_stride_, sizeof(gx::PSConstants));
     }
 #else
     gx::VSConstants vc{}; gx::PSConstants pc{};
@@ -1390,11 +1441,19 @@ void main() {
     look_surface_ = gx::look_surface(lightweight_filter_, dc);
     const bool unfiltered = gx::look_unfiltered(lightweight_filter_, dc);
     for (int unit = 0; unit < 8; ++unit) {
-      const GLenum active = GL_TEXTURE0 + unit;
-      if (emitted_.active_texture.changed(active)) glActiveTexture(active);
-      // Keep allocation after the active-unit change, as in the original command stream.
-      const GLuint tex = !dc.textures[unit].used ? 0 : flat ? white_texture() : texture(dc.textures[unit]);
-      if (emitted_.textures[unit].changed(tex)) glBindTexture(GL_TEXTURE_2D, tex);
+#ifdef __APPLE__
+      // An empty unit already bound to zero needs no active-unit switch.
+      // Unknown bindings still get cleared. Samplers are indexed independently.
+      const auto& bound = emitted_.textures[unit];
+      if (dc.textures[unit].used || !bound.known || bound.value != 0)
+#endif
+      {
+        const GLenum active = GL_TEXTURE0 + unit;
+        if (emitted_.active_texture.changed(active)) glActiveTexture(active);
+        // Keep allocation after the active-unit change.
+        const GLuint tex = !dc.textures[unit].used ? 0 : flat ? white_texture() : texture(dc.textures[unit]);
+        if (emitted_.textures[unit].changed(tex)) glBindTexture(GL_TEXTURE_2D, tex);
+      }
       const GLuint samp = sampler(unfiltered ? gx::unfiltered_mode0(dc.textures[unit].mode0) : dc.textures[unit].mode0, dc.textures[unit].mode1);
       if (emitted_.samplers[unit].changed(samp)) glBindSampler(unit, samp);
     }
@@ -1418,17 +1477,75 @@ void main() {
     const bool wire = gx::look_wire(lightweight_filter_, dc);   // "Lightweight" 5 or a Wire look
     if (wire) { capability(emitted_.cull, GL_CULL_FACE, false); glPolygonMode(GL_FRONT_AND_BACK, GL_LINE); }
 #ifdef __APPLE__
-    glDrawElements(range.mode,range.count,GL_UNSIGNED_INT,reinterpret_cast<const void*>(range.offset));
+    glDrawElements(range.mode, range.count, GL_UNSIGNED_INT, reinterpret_cast<const void*>(range.offset));
 #else
     glDrawElements(topology == gx::DrawTopology::Lines ? GL_LINES : GL_TRIANGLES, index_scratch_.size(), GL_UNSIGNED_INT, nullptr);
 #endif
     if (wire) glPolygonMode(GL_FRONT_AND_BACK, GL_FILL);
   }
+#ifdef __APPLE__
+  // Apple's GL-on-Metal flushes its command buffer when a buffer the GPU may still read changes in place, and
+  // re-specifying three buffers per draw (the old orphaning) cost a driver round trip each. So every draw's
+  // constants and indices are built here and uploaded once a frame; draw() binds its slice. Draw order is unchanged.
+  // Each draw's VS block is packed at the bytes its shader reads (gx::vs_constants_bytes, 2.7 of 4.9 KB for most
+  // draws); the bound range is still the whole block, as GL requires, and its unread tail overlaps the next draw.
+  struct DrawRange { size_t offset; GLsizei count; GLenum mode; size_t vs_offset; };
+  std::vector<DrawRange> draw_ranges_;
+  std::vector<unsigned char> vs_frame_, ps_frame_;
+  size_t uniform_align_ = 0, ps_stride_ = 0;
+  void upload_frame_draws(const gx::Frame& frame, const gx::DrawMatrices* overrides, size_t n) {
+    GlProbeScope cost(probe_.slot(probe_.buffers));
+    if (!uniform_align_) {
+      GLint align = 256; glGetIntegerv(GL_UNIFORM_BUFFER_OFFSET_ALIGNMENT, &align);
+      uniform_align_ = size_t(std::max(align, 1));
+      ps_stride_ = (sizeof(gx::PSConstants) + uniform_align_ - 1) / uniform_align_ * uniform_align_;
+    }
+    draw_ranges_.assign(n, DrawRange{0, 0, GL_TRIANGLES, 0});
+    ps_frame_.resize(n * ps_stride_);
+    index_scratch_.clear();
+    size_t vs_used = 0;
+    for (size_t slot = 0; slot < n; ++slot) {
+      const auto& dc = frame.draws[slot];
+      const size_t vertex_override = vertex_offsets_[slot];
+      // Room for a whole block at this offset: fill_vs_constants writes every field, read or not.
+      const size_t vs_offset = vs_used;
+      if (vs_frame_.size() < vs_offset + sizeof(gx::VSConstants)) vs_frame_.resize((vs_offset + sizeof(gx::VSConstants)) * 2);
+      gx::fill_vs_constants(dc, *reinterpret_cast<gx::VSConstants*>(vs_frame_.data() + vs_offset), scale_,
+                            overrides ? overrides + slot : nullptr);
+      vs_used = vs_offset + (gx::vs_constants_bytes(dc, false) + uniform_align_ - 1) / uniform_align_ * uniform_align_;
+      gx::fill_ps_constants(dc, *reinterpret_cast<gx::PSConstants*>(ps_frame_.data() + slot * ps_stride_), scale_);
+      const size_t first = index_scratch_.size();
+      gx::DrawTopology topology = gx::DrawTopology::Unsupported;
+      if (dc.segment_count) {
+        for (uint32_t i = 0; i < dc.segment_count; ++i) {
+          const auto& seg = frame.segments.at(dc.first_segment + i);
+          const uint32_t base = vertex_override ? uint32_t(vertex_override + seg.first_vertex - dc.first_vertex) : seg.first_vertex;
+          topology = gx::append_segment_indices(index_scratch_, seg.primitive, seg.vertex_count, base);
+        }
+      } else topology = gx::append_segment_indices(index_scratch_, dc.primitive, dc.vertex_count, vertex_override ? uint32_t(vertex_override) : dc.first_vertex);
+      draw_ranges_[slot] = {first * sizeof(uint32_t), GLsizei(index_scratch_.size() - first),
+                            GLenum(topology == gx::DrawTopology::Lines ? GL_LINES : GL_TRIANGLES), vs_offset};
+    }
+    if (!n) return;
+    if (probe_.on) probe_.index_bytes = index_scratch_.size() * sizeof(uint32_t);
+    glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, indices_);
+    glBufferData(GL_ELEMENT_ARRAY_BUFFER, index_scratch_.size() * sizeof(uint32_t), index_scratch_.data(), GL_STREAM_DRAW);
+    // The last draw's bound range is a whole block, so the upload ends a whole block past its offset.
+    const size_t vs_bytes = draw_ranges_[n - 1].vs_offset + sizeof(gx::VSConstants);
+    glBindBuffer(GL_UNIFORM_BUFFER, uniform_[0]); glBufferData(GL_UNIFORM_BUFFER, vs_bytes, vs_frame_.data(), GL_STREAM_DRAW);
+    glBindBuffer(GL_UNIFORM_BUFFER, uniform_[1]); glBufferData(GL_UNIFORM_BUFFER, ps_frame_.size(), ps_frame_.data(), GL_STREAM_DRAW);
+  }
+#endif
   // MSAA (Anti-aliasing 2x/4x/8x MSAA): draws go to multisampled renderbuffers, blitted into the EFB
   // textures (colour and depth) before every copy, present and capture.
   GLuint draw_fbo() const { return msaa_fbo_ ? msaa_fbo_ : efb_; }
   void apply_msaa(int wanted) {
+#ifdef __APPLE__
+    if (!max_samples_) glGetIntegerv(GL_MAX_SAMPLES, &max_samples_);
+    const GLint max_samples = max_samples_;
+#else
     GLint max_samples = 1; glGetIntegerv(GL_MAX_SAMPLES, &max_samples);
+#endif
     int n = 1;
     for (int k = std::clamp(wanted, 1, 8); k > 1; k /= 2) if (k <= max_samples) { n = k; break; }
     if (n == msaa_samples_) return;
@@ -1532,16 +1649,18 @@ void main() {
     static const bool probing = host::test_env::getenv("MELEE_TEST_SURFACE") != nullptr;
     if (probing && presented_ % 30 == 0) surface_probe_ = std::max(surface_probe_, 1);
 #endif
+    if constexpr (save_efb_for_capture()) {
 #ifdef __APPLE__
-    // CopyImageSubData requires 4.3. A framebuffer blit preserves the same EFB pixels.
-    glDisable(GL_SCISSOR_TEST);
-    glBindFramebuffer(GL_READ_FRAMEBUFFER, efb_);
-    glBindFramebuffer(GL_DRAW_FRAMEBUFFER, last_frame_);
-    glBlitFramebuffer(0, 0, width_, height_, 0, 0, width_, height_, GL_COLOR_BUFFER_BIT, GL_NEAREST);
+      // CopyImageSubData requires 4.3. A framebuffer blit preserves the same EFB pixels.
+      glDisable(GL_SCISSOR_TEST);
+      glBindFramebuffer(GL_READ_FRAMEBUFFER, efb_);
+      glBindFramebuffer(GL_DRAW_FRAMEBUFFER, last_frame_);
+      glBlitFramebuffer(0, 0, width_, height_, 0, 0, width_, height_, GL_COLOR_BUFFER_BIT, GL_NEAREST);
 #else
-    glCopyImageSubData(color_, GL_TEXTURE_2D, 0, 0, 0, 0, last_color_, GL_TEXTURE_2D, 0, 0, 0, 0, width_, height_, 1);
+      glCopyImageSubData(color_, GL_TEXTURE_2D, 0, 0, 0, 0, last_color_, GL_TEXTURE_2D, 0, 0, 0, 0, width_, height_, 1);
 #endif
-    have_last_ = true;
+      have_last_ = true;
+    }
     glDisable(GL_SCISSOR_TEST); glColorMask(GL_TRUE,GL_TRUE,GL_TRUE,GL_TRUE);
     glBindFramebuffer(GL_DRAW_FRAMEBUFFER, 0);
     const float fill = test_fill > 0 ? 1.0f : 0.0f; glClearColor(fill, fill, fill, 1); glClear(GL_COLOR_BUFFER_BIT);
@@ -1941,7 +2060,13 @@ void main() {
   int msaa_samples_ = 1;
   GLuint last_frame_ = 0, last_color_ = 0; bool have_last_ = false;
 #ifdef __APPLE__
+  GLint max_samples_ = 0;
   int drawable_w_ = 0, drawable_h_ = 0, surface_probe_ = 0;
+#ifdef GX_PC_SETTINGS
+  const std::function<bool()>* cancel_ = nullptr;
+  bool cancelled_ = false;
+  double cancel_time_ = 0;
+#endif
 #endif
   GLuint picture_program_ = 0;              // the present pass (picture())
   uint32_t capture_frame_ = 0;
@@ -2018,6 +2143,9 @@ void main() {
 #endif
   std::unordered_map<uint64_t, Texture> textures_; std::unordered_map<uint32_t, Texture> copies_;
   std::vector<uint8_t> decoded_; std::vector<uint32_t> index_scratch_;
+#ifdef __APPLE__
+  std::vector<gx::Vertex> vertex_stream_;
+#endif
   std::vector<size_t> vertex_offsets_;
   std::mutex recipes_mutex_;                 // recipes_ and saved_recipes_: render thread appends, saver copies
   std::atomic<bool> recipes_ready_{false};   // after the prewarm: a list saved halfway would drop recipes

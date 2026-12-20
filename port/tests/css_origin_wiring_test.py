@@ -321,7 +321,9 @@ int main(void) {
         with tempfile.TemporaryDirectory(prefix='css-origin-target-') as work:
             path = Path(work) / 'target.c'
             path.write_text(guard)
-            for target in ['arm64-apple-macos15', 'aarch64-linux-gnu']:
+            for target in ['arm64-apple-macos15', 'aarch64-linux-gnu', 'x86_64-apple-macos15']:
+                subprocess.run(['clang', '-target', target, '-fsyntax-only', str(path)], check=True)
+            for target in ['armv7-linux-gnueabi', 'i386-linux-gnu']:
                 result = subprocess.run(['clang', '-target', target, '-fsyntax-only', str(path)],
                                         capture_output=True, text=True)
                 self.assertNotEqual(result.returncode, 0)

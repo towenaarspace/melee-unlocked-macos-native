@@ -25,6 +25,7 @@ namespace yougame { bool active(); }   // yougame_link.h: launched by the YouGam
 #include <dlfcn.h>
 #ifdef __APPLE__
 #include <mach-o/dyld.h>
+#include "../../mac/platform_paths.h"
 #endif
 #include <limits.h>
 #include <unistd.h>
@@ -90,14 +91,39 @@ std::string pro_dir() {
     if (!d.empty() && d.back() != '/' && d.back() != '\\') d += '/';
     return d;
   }
+#ifdef __APPLE__
+  return (mac_host::resources() / "ProAI").string() + "/";
+#else
   return exe_dir() + "ProAI/";
+#endif
+}
+
+#ifdef __APPLE__
+// Keep the signed catalog and its included models read-only. Additional
+// policies are downloaded to the game's per-user working directory.
+std::string extra_model(const std::string& file) {
+  if (std::getenv("MELEE_PRO_AI_DIR")) return pro_dir() + file;
+  return "ProAI/" + file;
+}
+#endif
+
+std::string model_path(const std::string& file) {
+  const auto built_in = pro_dir() + file;
+#ifdef __APPLE__
+  std::error_code ec;
+  if (!std::filesystem::is_regular_file(built_in, ec)) return extra_model(file);
+#endif
+  return built_in;
 }
 
 // A step of a 21 MB policy takes 3 to 8 ms with AVX. Without AVX (the compatibility build's
 // processors) onnxruntime uses its SSE kernels: such a PC plays only once a timed check shows it
 // steps a policy fast enough (light_ok below).
 bool cpu_has_avx() {
-#ifdef _WIN32
+#if defined(__APPLE__) && defined(__aarch64__)
+  // Use the existing timed speed check on this architecture.
+  return false;
+#elif defined(_WIN32)
   return IsProcessorFeaturePresent(PF_AVX_INSTRUCTIONS_AVAILABLE) != FALSE;
 #else
   return __builtin_cpu_supports("avx");
@@ -146,6 +172,9 @@ bool runtime_ready() {
   using GetBase = const OrtApiBase*(ORT_API_CALL*)();
   GetBase get_base = dll ? reinterpret_cast<GetBase>(GetProcAddress(dll, "OrtGetApiBase")) : nullptr;
 #else
+#ifdef __APPLE__
+  const auto path = (mac_host::executable().parent_path().parent_path() / "Frameworks/libonnxruntime.dylib").string();
+#else
   // The Linux package keeps its libraries in lib/ beside the game.
   std::string path = exe_dir() + "lib/libonnxruntime.so";
   if (!std::ifstream(path, std::ios::binary)) path = exe_dir() + "libonnxruntime.so";
@@ -155,14 +184,21 @@ bool runtime_ready() {
               path.c_str(), damage.c_str());
     return false;
   }
+#endif
   void* dll = dlopen(path.c_str(), RTLD_NOW | RTLD_LOCAL);
   using GetBase = const OrtApiBase* (*)();
   GetBase get_base = dll ? reinterpret_cast<GetBase>(dlsym(dll, "OrtGetApiBase")) : nullptr;
 #endif
   if (!get_base) { host::log("pro ai: %s not found", path.c_str()); return false; }
   const OrtApiBase* base = get_base();
-  g_ort = base ? base->GetApi(ORT_API_VERSION) : nullptr;
-  if (!g_ort) { host::log("pro ai: onnxruntime %s cannot serve API %d", base ? base->GetVersionString() : "?", ORT_API_VERSION); return false; }
+#ifdef __APPLE__
+  // Both slices use the universal library's C API. Only the common entry points are needed.
+  constexpr int api_version = 23;
+#else
+  constexpr int api_version = ORT_API_VERSION;
+#endif
+  g_ort = base ? base->GetApi(api_version) : nullptr;
+  if (!g_ort) { host::log("pro ai: onnxruntime %s cannot serve API %d", base ? base->GetVersionString() : "?", api_version); return false; }
   if (OrtStatus* st = g_ort->CreateEnv(ORT_LOGGING_LEVEL_ERROR, "melee-pro-ai", &g_env)) {
     host::log("pro ai: onnxruntime: %s", g_ort->GetErrorMessage(st));
     g_ort->ReleaseStatus(st);
@@ -257,7 +293,7 @@ void read_catalog() {
 
 bool present(const Entry& e) {
   std::error_code ec;
-  return std::filesystem::is_regular_file(std::filesystem::u8path(pro_dir() + e.file), ec);
+  return std::filesystem::is_regular_file(std::filesystem::u8path(model_path(e.file)), ec);
 }
 
 // The game ships each pro's imitation policy; a matchup's own policy (21 MB) comes from Phillip's
@@ -316,7 +352,15 @@ void fetch_later(const Entry& e, bool retry = false) {
   if (g_fetch_pending.count(e.file) || (!retry && g_fetch_tried.count(e.file))) return;
   g_fetch_tried.insert(e.file);
   g_fetch_pending.insert(e.file);
+#ifdef __APPLE__
+  const auto dest = extra_model(e.file);
+  std::error_code ec;
+  std::filesystem::create_directories(std::filesystem::path(dest).parent_path(), ec);
+  if (ec) { g_fetch_pending.erase(e.file); return; }
+  g_fetch_queue.push_back({e.source, e.sha256, e.file, dest});
+#else
   g_fetch_queue.push_back({e.source, e.sha256, e.file, pro_dir() + e.file});
+#endif
   if (g_fetching) return;
   if (g_fetch_thread.joinable()) g_fetch_thread.join();
   g_fetching = true;
@@ -503,7 +547,7 @@ const Policy* load_policy(const std::string& file) {
   if (found != g_policies.end()) return found->second.get();
   std::unique_ptr<Policy> pol;
   const double t0 = host::now_seconds();
-  const std::string path = pro_dir() + file;
+  const std::string path = model_path(file);
   OrtSessionOptions* opt = nullptr;
   OrtSession* session = nullptr;
   // A large policy gets a second thread: 13 ms a step on one became 10 ms on two.
@@ -990,19 +1034,31 @@ void check_speed_later(const Entry& e, bool light) {
   });
 }
 
+void stop_policy_workers() {
+  if (g_check_thread.joinable()) g_check_thread.join();
+  for (Slot& s : g_slot) {
+    { std::lock_guard<std::mutex> lk(s.m); s.stop = true; }
+    s.cv.notify_all();
+    if (s.worker.joinable()) s.worker.join();
+  }
+}
+
 struct Shutdown {
   ~Shutdown() {
     if (g_fetch_thread.joinable()) g_fetch_thread.join();
-    if (g_check_thread.joinable()) g_check_thread.join();
-    for (Slot& s : g_slot) {
-      { std::lock_guard<std::mutex> lk(s.m); s.stop = true; }
-      s.cv.notify_all();
-      if (s.worker.joinable()) s.worker.join();
-    }
+    stop_policy_workers();
   }
 } g_shutdown;
 
 }  // namespace
+
+#ifdef __APPLE__
+void shutdown_inference() {
+  // A normal exit can unload the dynamically opened runtime's type tables
+  // before the global worker destructor. Join while the host is still alive.
+  stop_policy_workers();
+}
+#endif
 
 bool available(unsigned pro) {
   std::lock_guard<std::mutex> lk(g_mutex);
@@ -1031,7 +1087,9 @@ const char* unavailable_reason() {
     for (const Entry& e : g_catalog) if (e.kind == "imitation" && present(e)) { any = true; break; }
     if (!any) return "Phillip's AI files are missing. Extract the release zip again.";
     if (!runtime_ready())
-#ifdef _WIN32
+#ifdef __APPLE__
+      return "Fight a pro could not start. Reinstall Melee Unlocked from the Mac release.";
+#elif defined(_WIN32)
       return "Phillip's AI did not start (onnxruntime.dll). Extract the zip again.";
 #else
       return "Phillip's AI did not start (libonnxruntime.so). Extract it again.";

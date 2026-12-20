@@ -3,6 +3,9 @@
 #include "../host/sim_work.h"
 #include "authored_pose.h"
 #include "gx_shader.h"
+#ifdef __APPLE__
+#include <pthread/qos.h>
+#endif
 #include <cstdlib>
 #include <cstdio>
 #ifdef _MSC_VER
@@ -671,6 +674,8 @@ class SolverPool {
     for (int i = 0; i < workers; ++i) threads_.emplace_back([this, i, raised] {
 #ifdef _WIN32
       if (raised) SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_ABOVE_NORMAL);
+#elif defined(__APPLE__)
+      if (raised && !std::getenv("MELEE_QOS_OFF")) pthread_set_qos_class_self_np(QOS_CLASS_USER_INTERACTIVE, 0);
 #else
       (void)raised;
 #endif
@@ -685,15 +690,51 @@ class SolverPool {
   int chunks() const { return (int)threads_.size() + 1; }
   // Runs fn(chunk) for chunk in [0, chunks()); the caller executes chunk 0.
   void run(const std::function<void(int)>& fn) {
-    { std::lock_guard<std::mutex> lk(m_); job_ = &fn; pending_ = (int)threads_.size(); ++generation_; }
+    {
+      std::lock_guard<std::mutex> lk(m_);
+      job_ = &fn;
+      pending_ = (int)threads_.size();
+#ifdef __APPLE__
+      next_chunk_ = 1;
+#else
+      ++generation_;
+#endif
+    }
     cv_.notify_all();
     fn(0);
     std::unique_lock<std::mutex> lk(m_);
+#ifdef __APPLE__
+    finish_available(lk);
+#endif
     { host::perf::Scope wait_cost(host::perf::Stage::Wait);
       done_.wait(lk, [&] { return pending_ == 0; }); }
     job_ = nullptr;
   }
  private:
+#ifdef __APPLE__
+  // A delayed worker must not hold up a whole presentation before it even
+  // starts its chunk. Keep the same draw ranges and per-chunk caches, but let
+  // any ready thread (including the renderer) take the next unclaimed range.
+  void finish_available(std::unique_lock<std::mutex>& lk) {
+    while (next_chunk_ < chunks()) {
+      const int chunk = next_chunk_++;
+      const auto* job = job_;
+      lk.unlock();
+      (*job)(chunk);
+      lk.lock();
+      if (--pending_ == 0) done_.notify_one();
+    }
+  }
+  void loop(int) {
+    std::unique_lock<std::mutex> lk(m_);
+    for (;;) {
+      cv_.wait(lk, [&] { return quit_ || (job_ && next_chunk_ < chunks()); });
+      if (quit_) return;
+      finish_available(lk);
+    }
+  }
+  int next_chunk_ = 1;
+#else
   void loop(int chunk) {
     uint64_t seen = 0;
     for (;;) {
@@ -710,12 +751,13 @@ class SolverPool {
       if (--pending_ == 0) done_.notify_one();
     }
   }
+  uint64_t generation_ = 0;
+#endif
   std::vector<std::thread> threads_;
   std::mutex m_;
   std::condition_variable cv_, done_;
   const std::function<void(int)>* job_ = nullptr;
   int pending_ = 0;
-  uint64_t generation_ = 0;
   bool quit_ = false;
 };
 // Logical CPUs this process may run on (its affinity, so a game limited to fewer cores counts those).

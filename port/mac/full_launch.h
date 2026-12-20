@@ -9,15 +9,25 @@ namespace mac_host {
 inline std::vector<std::string> full_launch_arguments(int argc, char** argv) {
   namespace fs = std::filesystem;
   std::vector<std::string> args(argv, argv + argc);
-  const std::vector<std::string> paths = {"--iso", "--settings-path", "--sys-dir", "--user-dir", "--replay-dir",
-      "--card-dir", "--log-file", "--shader-cache", "--script", "--state-digest", "--state-trace", "--replay",
-      "--p2p-identity", "--p2p-result", "--capture", "--capture-frames"};
+  // Resolve file arguments against the caller's directory before changing
+  // to the per-user directory. Replay export also uses the short disc aliases.
+  const std::vector<std::string> paths = {
+      "--iso", "-e", "--exec", "--settings-path", "--sys-dir", "--user-dir", "--replay-dir",
+      "--card-dir", "--log-file", "--shader-cache", "--script", "--state-digest", "--state-trace",
+      "--replay", "-i", "--slippi-input", "--output-directory", "--frame-times", "--capture", "--dump",
+      "--sysgen-data-dir", "--lab-dir", "--trace", "--lobby-status-file", "--ranked-rules", "--gecko-codes",
+      "--audio-dump", "--input-log", "--lcancel-log", "--mod-base-iso", "--mod-dir", "--mod-iso", "--mod-gci",
+      "--p2p-identity", "--p2p-result"};
   auto value = [&](const std::string& name) -> std::string {
     for (size_t i = 1; i + 1 < args.size(); ++i) if (args[i] == name) return args[i+1];
     return {};
   };
   for (size_t i = 1; i + 1 < args.size(); ++i)
-    for (const auto& flag : paths) if (args[i] == flag) { args[i+1] = fs::absolute(fs::u8path(args[i+1])).string(); ++i; break; }
+    for (const auto& flag : paths) if (args[i] == flag) {
+      if (!args[i+1].empty()) args[i+1] = fs::absolute(fs::u8path(args[i+1])).string();
+      ++i;
+      break;
+    }
   const auto seed = resources() / "shader-seed";
   if (!std::getenv("MELEE_SHADER_SEED") && fs::is_directory(seed))
     setenv("MELEE_SHADER_SEED", seed.c_str(), 0);
@@ -42,6 +52,8 @@ inline std::vector<std::string> full_launch_arguments(int argc, char** argv) {
   for (const auto& flag : {"--card-dir", "--replay-dir", "--shader-cache"}) fs::create_directories(value(flag));
   for (const auto& flag : {"--settings-path", "--log-file"}) fs::create_directories(fs::path(value(flag)).parent_path());
   // Relative diagnostic and auxiliary writes (including crash reports) belong to this profile.
+  for (const auto* sub : {"imports", "exports", "downloads"})
+    fs::create_directories(user / "Mods/StageBuilder" / sub);
   fs::create_directories(user / "tmp");
   setenv("TMPDIR", (user / "tmp").c_str(), 1);
   fs::current_path(user);

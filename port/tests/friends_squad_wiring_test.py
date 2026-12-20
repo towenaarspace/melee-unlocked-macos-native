@@ -166,7 +166,7 @@ class FriendsSquadConsoleSession(unittest.TestCase):
         program = ('#include "yougame_squad.h"\n#include "yougame_compatibility.h"\n#include <cstdio>\n'
                    '#include <regex>\n#include <string>\n'
                    'using namespace yougame;\nstatic std::string room_version() { return pool_version(); }\n'
-                   'struct { std::string compatibility; } io;\nint main() {\n' + io[start:end] +
+                   'struct { std::string compatibility; } io;\nint main() {\n' + io[start:io.index('\n', start)] + '\n' + io[squad:end] +
                    '\n  if (!std::regex_match(io.compatibility, std::regex("^[a-zA-Z0-9._:-]{1,64}$"))) return 1;\n'
                    '  std::puts(io.compatibility.c_str());\n}\n')
         keys = {}
@@ -518,7 +518,7 @@ class FriendsLobbySquad(unittest.TestCase):
         panel = body(inc, 'static void mu_f4_panel(const MuLobbyView* v, int doubles')
         self.assertIn('if (!doubles || mu_lobby_curtain()) {', panel)
         # The Squad hint keeps line 0 and the door labels; build 96's panel writes in Doubles only.
-        self.assertIn('#define MU_F4_LINES 6', inc)
+        self.assertIn('#define MU_F4_LINES (2 + MU_F4_DOORS)', inc)
         texts = body(inc, 'static void mu_f4_texts(')
         self.assertIn('mu_f4_line(2 + i, buf);', texts)
         self.assertIn('const int doubles = v ? (v->mode & MU_LOBBY_M_DOUBLES) != 0 : mu_f4.shut;', texts)
@@ -538,6 +538,10 @@ struct { MuLobbyView view{}; int view_ok = 1, leaving = 0, mode_pending = 0; uns
 int notes, requests, exits, errors, last_note;
 int doubles;
 int mu_lobby_css() { return 1; }
+enum { MU_LOBBY_WANT_PROAI = 4 };
+int mu_lobby_partner_want() { return 0; }
+const char* mu_test_getenv(const char*) { return nullptr; }
+int mu_f4_alone() { return 0; }
 int mu_f4_doubles() { return doubles; }
 int mu_f4_searching() { return 0; }
 int mu_f4_host() { return (mu_f4.view.flags & MU_LOBBY_F_HOST) && !(mu_f4.view.flags & MU_LOBBY_F_STARTED); }
@@ -603,7 +607,8 @@ int main() {
         program = r"""
 #include <cassert>
 #include "mu_squad_wire.h"
-struct Start { int unused; }; struct { Start start; } vs;
+int sb_online_splash() { return 0; }
+struct Start { struct { int stkind; } rules; }; struct { Start start; } vs;
 struct { int game_info; } last_match;
 int chosen, frozen, imports;
 int mu_slippi_load_match_state(void*) { return 0; }
@@ -641,6 +646,7 @@ int main() {
 #include <cstring>
 #include "mu_lobby_wire.h"
 struct CSSData { int pick = -1; };
+int mu_f4_doors_built() { return 4; }
 struct { MuLobbyView view{}; int view_ok=1, rules_sync=0, rules_drawn_ok=0, mode_pending=0;
  unsigned char mode_seen=255, seat_seen=255, sent[4]{}, lineup_sent[10]{};
  int refusal_ok=0, refusal_seq=0; } mu_f4;

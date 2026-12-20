@@ -4,6 +4,11 @@
 #include "Theme.h"
 #include "launcher_beta.h"
 #include "launcher_core.h"
+#ifdef __APPLE__
+#include "../../../mac/launcher/qt_note.h"
+#include "../../../mac/launcher/qt_room.h"
+#include <QApplication>
+#endif
 
 #include <QCheckBox>
 #include <QCursor>
@@ -37,7 +42,13 @@ using theme::L10a;
 
 namespace dialogs {
 namespace {
-QString html_escape(const std::string& s) { return QString::fromStdString(s).toHtmlEscaped(); }
+QString html_escape(const std::string& s) {
+#ifdef __APPLE__
+  return mac_note_html(QString::fromStdString(s));
+#else
+  return QString::fromStdString(s).toHtmlEscaped();
+#endif
+}
 bool g_open = false;   // one prompt at a time
 }  // namespace
 
@@ -93,17 +104,30 @@ void send_logs(QWidget* parent) {
 
 void prompts(QWidget* parent) {
   if (g_open) return;
+#ifdef __APPLE__
+  // Defer the prompt until the window can take it. Its pending state is
+  // consumed exactly once, including during an automatic update.
+  if (QApplication::activeModalWidget() || core::game::playing() || core::crash::sending()) return;
+  const bool can_update = core::crash::offer().empty() && core::updates::row().button_enabled;
+#else
+  constexpr bool can_update = true;
+#endif
   g_open = true;
-  if (core::versions::auto_update() && !core::game::playing() && core::updates::take_prompt()) {
+  if (can_update && core::versions::auto_update() && !core::game::playing() && core::updates::take_prompt()) {
     core::updates::install();   // Install updates automatically: no question, while no game runs
-  } else if (!core::versions::auto_update() && core::updates::take_prompt()) {
+  } else if (can_update && !core::versions::auto_update() && core::updates::take_prompt()) {
     // The Windows launcher's words. Nothing installs without a Yes.
     QMessageBox box(QMessageBox::Question, L10(QStringLiteral("Update available")),
                     L10a(QStringLiteral("Melee Unlocked %1 is available (you have %2)."))
                         .arg(QString::fromStdString(core::updates::latest_version()), QString::fromStdString(core::updates::current_version())),
                     QMessageBox::Yes | QMessageBox::No, parent);
+#ifdef __APPLE__
+    box.setInformativeText(L10(QStringLiteral("Update and restart now? Your settings, saves and replays are kept. "
+                                              "You can also update later from the Build page.")));
+#else
     box.setInformativeText(QStringLiteral("Update now? The game folder is updated in place; settings, saves and replays are kept.\n\n"
                                           "No keeps this version; the Update button stays on the Play page."));
+#endif
     box.setDefaultButton(QMessageBox::No);
     auto* automatic = new QCheckBox(L10(QStringLiteral("Install updates automatically from now on")), &box);
     box.setCheckBox(automatic);
@@ -118,10 +142,12 @@ void prompts(QWidget* parent) {
     box.exec();
     if (box.clickedButton() == send) core::crash::send_report(std::string());
     core::crash::clear_offer();
-  } else if (core::updates::take_notes_prompt()) {
+  } else if (can_update && core::updates::take_notes_prompt()) {
     whats_new(parent);
+#ifndef __APPLE__
   } else if (desktop_entry::offer_due()) {
     desktop_entry::offer(parent);
+#endif
   }
   g_open = false;
 }
@@ -273,6 +299,10 @@ void create_room(QWidget* parent) {
   auto* items = new QComboBox(&d);
   items->addItems({L10(QStringLiteral("Off")), L10(QStringLiteral("Very low")), L10(QStringLiteral("Low")), L10(QStringLiteral("Medium")),
                    L10(QStringLiteral("High")), L10(QStringLiteral("Very high"))});
+#ifdef __APPLE__
+  mac_room::Rules::read(QString::fromStdString(core::settings::dir()) + QStringLiteral("/launcher-social.ini"))
+      .apply(privacy, size, mode, stocks, items);
+#endif
   form->addRow(L10(QStringLiteral("Privacy")), privacy);
   form->addRow(L10(QStringLiteral("Room size")), size);
   form->addRow(L10(QStringLiteral("Password")), pass);

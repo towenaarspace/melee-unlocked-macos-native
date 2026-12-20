@@ -22,7 +22,14 @@ extern char mu_mx_ifStatus_HudInfo[] __asm__("ifStatus_HudInfo");
 /* A disc pointer slot written from host code: the address fits in 32 bits natively (MEM1, the image). */
 #define MEX_DP_SET(slot, ptr) ((slot) = (unsigned int)(uintptr_t)(ptr))
 /* Element i of a disc array of pointer slots (big-endian words) */
-#define MEX_DP_AT(base, i) ((void *)(uintptr_t)__builtin_bswap32(((const unsigned int *)(base))[i]))
+/* Natively the address sits below 4 GB (MEM1 and the game image), or at 1<<40 plus it on Apple
+ * silicon (port/mac/M2-arm64-probe.md), where 0 still means a null pointer. */
+#if defined(__aarch64__)
+#define MEX_WIDEN(raw) ((raw) ? ((uintptr_t)(unsigned int)(raw) | ((uintptr_t)1 << 40)) : (uintptr_t)0)
+#else
+#define MEX_WIDEN(raw) ((uintptr_t)(unsigned int)(raw))
+#endif
+#define MEX_DP_AT(base, i) ((void *)MEX_WIDEN(__builtin_bswap32(((const unsigned int *)(base))[i])))
 /* TM-CE's own structs read straight out of its .dat files */
 #define MEX_DISC_STRUCT __attribute__((scalar_storage_order("big-endian")))
 

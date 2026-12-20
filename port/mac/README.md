@@ -1,58 +1,11 @@
-[High FPS builds and replay checks](HIGH_REFRESH.md) · [Installing visual mods](launcher/MODS.md)
+# Mac 1.1
 
-## Orca controller support
+For the current release, see [the Windows and Mac release steps](RELEASE.md),
+[launch status](STATUS.md), [control coverage](LAUNCH_CONTROLS.md) and
+[test results](LAUNCH_TESTS.md). The build notes below describe earlier milestones.
 
-Use [Play Melee v0.2.0](https://github.com/towenaarspace/melee-unlocked-macos-native/releases/tag/mac-arm64-v0.2.0)
-or run `bash port/mac/package-arm64.sh` and unzip `build-mac-arm64/Play-Melee-arm64.zip`.
-The standalone diagnostics executable below does not include the USB bridge.
-
-1. Quit Dolphin and Slippi Dolphin so they release the USB interface.
-2. Plug in the Orca in GameCube adapter mode (USB ID `057e:0337`).
-3. Open Play Melee with the sticks and triggers at rest for calibration.
-   If you unplug the adapter, reconnect it and restart Play Melee.
-
-The launcher forwards raw reports through the Mac host's YouGame adapter interface.
-Use this mode for local play. The bridge answers YouGame service requests offline.
-Rumble is unavailable and Slippi online play has not been verified.
-Hold Shift while opening Play Melee to skip the bridge.
-
-To check the controller without starting the game, quit the game and run
-`"./Play Melee.app/Contents/MacOS/PlayMelee" --check-adapter` from the folder
-containing the app. The check compares 100 USB reports with the game reader's
-output. Port mask `0x1` means a controller is connected on port 1.
-
-## Apple Silicon launcher and diagnostics
-
-Build with `bash port/mac/build-arm64.sh` on an Apple Silicon Mac running macOS
-15 or newer. The script uses Apple clang, the macOS SDK and the sources in this
-checkout. The default checks need access to a Metal device. No disc, SDL,
-private build queue or prebuilt game is needed for the checks.
-
-| Command from the repo root | Behavior |
-| --- | --- |
-| `./build-mac-arm64/melee_mac` | Exercise translated memory, clock, audio RAM transfers, SHA-1, temporary memory card writes and a Metal clear/readback. The out-of-range DMA panic is an intentional rejection test. |
-| `./build-mac-arm64/melee_mac --check-iso "/path/to/GALE01.iso"` | Validate the disc header, executable digest, filesystem and rumble archive header locally. |
-| `./build-mac-arm64/melee_mac --play "/path/to/GALE01.iso"` | Validate the disc, then start the installed Mac host using Rosetta. Additional arguments go to that host. |
-
-Play requires Rosetta and a complete, trusted Mac bundle including its matching
-`Resources/melee_game.so`. Set `MELEE_MAC_APP` to override the default
-`/Applications/MeleeUnlocked.app`. Launching the game directly skips the bundled
-launcher UI. The installed host determines game version, settings and graphics.
-The local ISO and installed app stay outside this repository.
-
-### Native port status
-
-The ARM process keeps the default macOS page-zero layout. It allocates MEM1 and
-locked cache at OS-selected addresses and resolves console addresses through
-`linux_host::memory_pointer`. The script also builds the Metal shader recipe and
-cache tests. The offscreen GPU check only clears a texture and verifies its pixels.
-
-Native gameplay still needs an arm64 game build, a compatible loader and an audit
-of direct console-pointer casts in the game and renderer. The x86-64 ELF loaded
-by the Intel host cannot execute inside this arm64 process. The compatibility
-launcher replaces itself with that host using `execv` after disc validation.
-
----
+Fork additions (towenaarspace/melee-unlocked-macos-native): [High FPS builds and replay checks](HIGH_REFRESH.md),
+the Metal and MoltenVK (Vulkan) renderers with CoreAudio output, and [installing visual mods](launcher/MODS.md).
 
 ## Staging agent-test variant
 

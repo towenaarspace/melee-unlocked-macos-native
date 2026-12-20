@@ -135,6 +135,8 @@ int test_fixture_index();                 // -1 unless cycling
 const char* test_fixture_state(int index);
 // True while this game is in a room (any thread).
 bool in_room();
+// The menu's Friends row: this player's own room at once. False: not here, the row goes its usual way.
+bool friends_home_from_menu();
 // True for a few seconds after this game left a room or its room closed (any thread): the Direct pair
 // that ends with it is not a finished online session (no "back to Training").
 bool room_just_ended();

@@ -2,6 +2,7 @@
 // dropRoomOnce character-select gate.
 // SPDX-License-Identifier: GPL-2.0-or-later
 #include "yougame_agent_test.h"
+#include "agent_inactive_log.h"
 #include "yougame_room.h"
 #include <cstdio>
 #include <cstdlib>
@@ -38,7 +39,7 @@ static void mapping(const char* scratch) {
       const auto loaded = load(true, directory.string().c_str(), engine);
       CHECK(loaded.environment == settings.environment && loaded.log == settings.log);
       const auto inactive = load(false, directory.string().c_str(), engine);
-      CHECK(inactive.environment.empty() && inactive.arguments.empty() && inactive.log.empty());
+      CHECK(inactive.environment.empty() && inactive.arguments.empty() && inactive.log == inactive_log());
     }
     for (const json& value : {json(329), json(901), json(-1), json(0), json(330.0), json(330.5),
          json("330"), json(true), json(false), json(nullptr), json::array(), json::object(),

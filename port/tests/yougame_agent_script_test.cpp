@@ -5,6 +5,7 @@
 #include "yougame_agent_fight.h"
 #ifdef YOUGAME_AGENT_TEST_HOOK
 #include "yougame_agent_test.h"
+#include "agent_inactive_log.h"
 #include <cstdio>
 #include <cstdlib>
 
@@ -426,10 +427,11 @@ int main(int argc, char** argv) {
   expected_args.insert(expected_args.end(), {script_flag, cli_script, seed_flag, cli_seed, time_flag, cli_time});
   CHECK(seeded.prepend(7, source_args) == expected_args);
   const auto inactive_source = load(false, directory.u8string().c_str(), Engine::Source);
-  CHECK(inactive_source.arguments.empty() && inactive_source.log.empty() && !inactive_source.agent_script);
+  CHECK(inactive_source.arguments.empty() && inactive_source.log == inactive_log() && !inactive_source.agent_script);
   std::filesystem::remove(directory / "agent-test.json");
   const auto missing_source = load(true, directory.u8string().c_str(), Engine::Source);
-  CHECK(missing_source.arguments.empty() && missing_source.log.empty() && !missing_source.agent_script);
+  CHECK(missing_source.arguments.empty() && !missing_source.agent_script);
+  CHECK(missing_source.log == "agent-test.json not found in the game's data folder (YOUGAME_DATA)");
   CHECK(!load(false, directory.u8string().c_str(), Engine::Static).agent_script);
   CHECK(map_keys({{"captureEvery", 30}}, Engine::Static).arguments.empty());
   // Existing CLI order is preserved: an explicit flag follows the defaults and wins.
@@ -440,7 +442,7 @@ int main(int argc, char** argv) {
   CHECK(combined.agent_script && prepended[prepended.size() - 2] == "--frames" && prepended.back() == "1200");
   CHECK(combined.log == "agent-test.json applied default keys: captureEvery, frames, script");
   const auto inactive = load(false, directory.u8string().c_str(), Engine::Static);
-  CHECK(inactive.arguments.empty() && inactive.log.empty() && !inactive.agent_script);
+  CHECK(inactive.arguments.empty() && inactive.log == inactive_log() && !inactive.agent_script);
   const auto blocked = directory / "capture-blocked";
   { std::ofstream file(blocked); file << "not a directory"; }
   const auto failed_capture = map_keys({{"captureEvery", 30}, {"frames", 600}}, Engine::Static, blocked);

@@ -7,6 +7,10 @@
  * asm are translated to decomp field names; MSRB game info stays console layout (raw bytes). */
 #include <string.h>
 #include <stdio.h>
+#include <math.h>
+#include <melee/ft/ftanim.h>
+#include <melee/ft/ftparts.h>
+#include <melee/ft/types.h>
 #include <melee/gm/gm_1601.h>
 #include <melee/gm/gmmain_lib.h>
 #include <melee/gm/types.h>
@@ -21,12 +25,14 @@
 #include <sysdolphin/baselib/gobj.h>
 #include <sysdolphin/baselib/gobjgxlink.h>
 #include <sysdolphin/baselib/gobjobject.h>
+#include <sysdolphin/baselib/gobjproc.h>
 #include <sysdolphin/baselib/jobj.h>
 #include <sysdolphin/baselib/mobj.h>
 #include <sysdolphin/baselib/sislib.h>
 #include <sysdolphin/baselib/sislib_font.h>
 #include <mu_native.h>
 #include <mu_ranked.h>
+#include "mu_face_mesh.h"
 #if MU_SQUAD
 #include "mu_squad.h"
 #endif
@@ -122,8 +128,23 @@ static void splash_player(HSD_Text* t, const MuMatchState* ms, int p, float x, f
     }
 }
 
+/* ---- your own face on the versus screen (mu_face_rig.c) ----
+ * Once the intro's fighters stand: this player's is found as splash_prep placed it, left side first. */
+static void mu_face_start(void)
+{
+    const MuMatchState* ms = mu_slippi_match_state();
+    const int local = ms->local_index % 6, teams = gi_u8(ms, GI_IS_TEAMS), team = gi_u8(ms, GI_PLAYER(local) + GP_TEAM);
+    int i, place = 0;
+    for (i = 0; i < local; i++) {
+        if (gi_u8(ms, GI_PLAYER(i) + GP_SLOT_TYPE) >= 3 || !teams || gi_u8(ms, GI_PLAYER(i) + GP_TEAM) != team) continue;
+        if (!MU_AK_CKIND(gi_u8(ms, GI_PLAYER(i) + GP_CKIND))) place++;   /* an added fighter stands as no one */
+    }
+    if (place >= 3 || MU_AK_CKIND(gi_u8(ms, GI_PLAYER(local) + GP_CKIND))) return;
+    mu_face_rig_start(Player_GetEntity(place), place);
+}
+
 /* InitVsSplash: gm_Scene_IntroEasy_OnEnter, right after fn_80186634. */
-void mu_slippi_splash_text(void)
+static void splash_text(void)
 {
     const MuMatchState* ms;
     HSD_Text* t;
@@ -276,6 +297,15 @@ void mu_slippi_splash_text(void)
         sel = 0;
     }
     HSD_SisLib_803A6368(t, stage_name_ids[sel]);
+}
+
+/* The versus screen is up: its words, then this player's face. */
+void mu_slippi_splash_text(void)
+{
+    mu_face_rig_stop();
+    if (!mu_slippi_splash_active()) return;
+    splash_text();
+    mu_face_start();
 }
 
 /* A Friends room's P5/P6 seat name without YouGame's "#1234" tag (12-06; P1-P4 come plain in the match state). */

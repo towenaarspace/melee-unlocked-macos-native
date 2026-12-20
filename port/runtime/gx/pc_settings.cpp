@@ -142,6 +142,7 @@ constexpr bool kLabViewAvailable = true;
 #endif
 #include "imgui.h"
 #include "imgui_internal.h"
+#include "blast_map.h"
 #define STB_IMAGE_STATIC
 #define STB_IMAGE_IMPLEMENTATION
 #include "stb/stb_image.h"
@@ -2360,6 +2361,8 @@ static struct {
 } g_display_keys;
 
 static void apply_practice_tools(RenderOptions& options);   // below, with the Practice page
+static int g_clock_size_percent = 100;
+
 // The Redesigned UI's side file, next to the settings file ("port-settings.redesigned-ui.ini" beside
 // "port-settings.ini"). It keeps the Redesigned UI choices for when a build without the Redesigned UI
 // rewrites the settings file and drops them (load_pc_settings reads it only then).
@@ -2389,6 +2392,8 @@ void load_pc_settings(RenderOptions& options, int& volume) {
   options.hide_ko_explosions = false;
   options.hide_hud_emblems = false;
   options.hide_percents = false;
+  g_clock_size_percent = 100;
+  blast_map::enabled = false;
   options.community_codes = 0;
   g_offline_movement_assists.store(0, std::memory_order_relaxed);
   options.pro_ai_stronger = 0;   // a file without the key: ask
@@ -2524,6 +2529,8 @@ void load_pc_settings(RenderOptions& options, int& volume) {
       continue;
     }
     if (value.empty()) continue;
+    if (key == "clocksize") { g_clock_size_percent = std::clamp(std::atoi(value.c_str()), 50, 250); continue; }
+    if (key == "blast_zone_hud") { blast_map::enabled = value == "1"; continue; }
     if (source_port::mods::parse_choice(key, value, &options.mod_choices)) continue;
     if (load_rtx_key(key, value)) continue;
     if (load_redesigned_key(key, value)) { redesigned_seen = redesigned_seen || key == "redesigned_ui"; continue; }
@@ -3219,6 +3226,9 @@ bool settings_fills_window() { return g_fill_window.load(std::memory_order_relax
 // its own out from its height (game_ui_scale). g_frame_ui_scale is whichever the last frame used.
 std::atomic<float> g_window_scale{1.0f};
 std::atomic<float> g_frame_ui_scale{1.0f};
+// What a pointer position is divided by to reach layout units. The pointer arrives in pixels, so this is
+// g_frame_ui_scale, except on a Retina Mac, where SDL reports it in points (half the pixels at 2x).
+std::atomic<float> g_frame_pointer_scale{1.0f};
 ImVec2 g_frame_pixel_size(0, 0);   // the window's client area in pixels, before the division
 void settings_set_window_scale(float scale) {
   g_window_scale.store(std::clamp(scale, 1.0f, 4.0f), std::memory_order_relaxed);
@@ -4110,8 +4120,8 @@ void settings_context_create(void* window, bool open_at_startup) {
   host::window_set_message_callback([](void* w, uint32_t m, uintptr_t, intptr_t) {
     if (m != host::kSdlEventMessage) return false;
     SDL_Event e = *static_cast<SDL_Event*>(w);
-    // The pointer arrives in pixels and a scaled frame is laid out in smaller units.
-    if (const float scale = g_frame_ui_scale.load(std::memory_order_relaxed); scale != 1.0f) {
+    // The pointer arrives in pixels (in points on a Retina Mac) and a scaled frame is laid out in smaller units.
+    if (const float scale = g_frame_pointer_scale.load(std::memory_order_relaxed); scale != 1.0f) {
       if (e.type == SDL_MOUSEMOTION) { e.motion.x = (int)std::lround(e.motion.x / scale); e.motion.y = (int)std::lround(e.motion.y / scale); }
       if (e.type == SDL_MOUSEBUTTONDOWN || e.type == SDL_MOUSEBUTTONUP) { e.button.x = (int)std::lround(e.button.x / scale); e.button.y = (int)std::lround(e.button.y / scale); }
     }
@@ -5637,13 +5647,13 @@ static void draw_chat(RenderOptions& options) {
   f.many_doors = friends_lobby && !slippi::online::in_online_menus();
   f.six_doors = f.many_doors && slippi::online::friends_lobby_six();
   if (f.many_doors) slippi::online::friends_lobby_door_menu(&f.menu_door, &f.menu_row, &f.menu_host);
-  if (f.many_doors && host::lobby_beta()) {   // PZ2 and IV2
+  if (f.many_doors) {   // PZ2 and IV2; the room's own screen is everyone's since 12-20, the lobby beta or not
     f.own_door = slippi::online::friends_lobby_my_seat();
     unsigned taken = 0;
     for (const auto& m : slippi::online::friends_room_view().members) if (m.seat >= 0 && m.seat < 6) taken |= 1u << m.seat;
     f.open_doors = (unsigned char)(((f.six_doors ? 0x3Fu : 0x0Fu) & ~taken));
   }
-  if (f.many_doors && host::lobby_beta()) {   // "Ready" on the cards (owner 12-05, as Brawl Online shows it)
+  if (f.many_doors) {   // "Ready" on the cards (owner 12-05, as Brawl Online shows it)
     const auto room = slippi::online::friends_room_view();
     for (const auto& m : room.members) {
       if (m.seat < 0 || m.seat >= 6 || m.local_index != 0) continue;
@@ -5669,7 +5679,7 @@ static void draw_chat(RenderOptions& options) {
     return;
   }
   if (f.menu_door >= 0) { f.menu_kind = f.menu_row >> MU_LOBBY_MENU_KIND_SHIFT; f.menu_row &= 15; }
-  if (f.css && host::lobby_beta() && !f.settings_open && f.menu_door < 0 && yougame::session()) {
+  if (f.css && (host::lobby_beta() || friends_lobby) && !f.settings_open && f.menu_door < 0 && yougame::session()) {
     const auto arena = friends_lobby ? slippi::arena::View{} : slippi::arena::view();
     if (slippi::arena::waiting_select_card(arena)) {
       namespace ar = slippi::arena;
@@ -5713,7 +5723,7 @@ static void draw_chat(RenderOptions& options) {
     // Use the same room shape as the controller. A legacy host or a rules
     // snapshot still arriving shows locked choices rather than hiding rows.
     const auto own_room = slippi::online::friends_room_view();
-    f.own_room_options = host::lobby_beta() && own_room.active && own_room.mode != "squad" &&
+    f.own_room_options = own_room.active && own_room.mode != "squad" &&
                          own_room.native_mode != "squad" && own_room.native_mode != "doubles" &&
                          own_room.native_mode != "meleevs";
     if (!(f.room_modifiers & MU_ROOM_PERSONAL)) f.room_modifiers = 0;
@@ -5745,7 +5755,7 @@ static void draw_chat(RenderOptions& options) {
   const int board_first = ImGui::GetForegroundDrawList()->VtxBuffer.Size;
   chat_overlay::door_voice_icons(f);   // owner 12-04: VM1 (VM2 an option) on the Friends lobby's doors
   chat_overlay::own_door_mark(f);     // owner's pick PZ2
-  if (host::lobby_beta()) chat_overlay::select_top_buttons(f);   // Rules / Lobby (owner 12-08)
+  chat_overlay::select_top_buttons(f);   // Rules / Lobby (owner 12-08)
   chat_overlay::open_door_bars(f);    // owner's pick IV2
   chat_overlay::door_ready(f);         // owner 12-05: "Ready" on a locked-in player's card
   chat_overlay::room_select_status(f); // waiting and consent live in the select's right column, behind modal panels
@@ -5868,6 +5878,7 @@ static bool write_settings_file_impl(const SettingsState& state, const RenderOpt
        << "\nshowfps " << (g_display_keys.yougame ? g_display_keys.show_fps : options.show_fps)
        << (g_display_keys.yougame ? std::string("\nshowfps_yougame2 ") + (options.show_fps ? "1" : "0")
            : g_display_keys.saved_showfps_yougame >= 0 ? "\nshowfps_yougame2 " + std::to_string(g_display_keys.saved_showfps_yougame) : std::string())
+       << "\nclocksize " << g_clock_size_percent
        << "\nshowvram " << (options.show_vram ? 1 : 0) << "\nshowping " << options.show_ping << "\nliveping " << (options.live_ping ? 1 : 0) << "\nshowclock " << (options.show_clock ? 1 : 0)
        << "\nnetoverlay " << (net_overlay::enabled() ? 1 : 0)
        << "\ndlss " << options.dlss_mode << "\nframegen " << options.frame_generation_mode
@@ -6061,6 +6072,7 @@ static bool write_settings_file_impl(const SettingsState& state, const RenderOpt
        << "\nhide_ko_explosions " << (options.hide_ko_explosions ? 1 : 0)
        << "\nhide_hud_emblems " << (options.hide_hud_emblems ? 1 : 0)
        << "\nhide_percents " << (options.hide_percents ? 1 : 0)
+       << "\nblast_zone_hud " << (blast_map::enabled.load() ? 1 : 0)
        << "\ncommunity_codes " << std::hex << options.community_codes << std::dec
        << "\nofflinemovementassists " << offline_movement_assists()
        << "\nproaistronger " << options.pro_ai_stronger
@@ -6411,6 +6423,135 @@ static bool binding_level_slider(host::CaptureDevice kind, int index, int action
                         "For the full press (full shield, tech, air dodge) bind L or R as well."));
   }
   ImGui::PopID();
+  return changed;
+}
+
+// ---- the test and step-by-step setup for a box or an Xbox-mode pad (12-19) ----
+// The adapter's Controller test reads adapter sockets only, so a Frame1 over USB had nothing that showed what the game
+// gets from it. While this section is listening the controller does not move the menu.
+static int g_pad_test_frame = -100;   // the last frame it was listening
+static bool pad_test_listening() { return ImGui::GetFrameCount() - g_pad_test_frame <= 2; }
+
+// `want_play`: the player asked for this controller to be player 1. Returns true when a binding changed.
+static bool draw_pad_test(host::CaptureDevice kind, int index, const host::PadState& pad, uint32_t live, uint32_t raw_buttons,
+                          bool connected, int player, bool rebinding, bool* want_play) {
+  using A = host::BindAction;
+  static const A kSteps[] = {A::A, A::B, A::X, A::Y, A::Z, A::Start, A::L, A::R, A::DUp, A::DDown, A::DLeft, A::DRight};
+  constexpr int kStepCount = (int)(sizeof kSteps / sizeof kSteps[0]);
+  static bool listening = false;
+  static int step = -1, kind_was = -1, index_was = -1;
+  static uint32_t got[kStepCount] = {};
+  static std::string note;
+  bool changed = false;
+  auto stop = [&] { if (step >= 0) host::input_cancel_capture(); step = -1; note.clear(); };
+  if (kind_was != (int)kind || index_was != index || !connected) { stop(); listening = false; kind_was = (int)kind; index_was = index; }
+  if (rebinding && step >= 0) { step = -1; note.clear(); }
+
+  if (!connected) { settings_hint("Plug the controller in to test it."); return false; }
+  if (player) ImGui::Text(settings_lang::text("The game reads this controller as player %d."), player);
+  else {
+    ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(1.0f, 0.75f, 0.25f, 1.0f));
+    ImGui::TextWrapped("%s", settings_lang::text("This controller plays as nobody: it moves here, but the game gets nothing from it."));
+    ImGui::PopStyleColor();
+    if (settings_widgets::Button("Play as P1##padtest")) *want_play = true;
+  }
+  if (step < 0) {
+    settings_toggle("Test without moving this menu", &listening);
+    if (listening) settings_hint("Use the mouse to turn this off.");
+  }
+  if (listening || step >= 0) g_pad_test_frame = ImGui::GetFrameCount();
+
+  // What the game gets: the stick as whole GameCube units and as Melee's own number (80 units = 1.0).
+  ImGui::Text("%s  X %d (%.4f)   Y %d (%.4f)", settings_lang::text("Stick"), pad.stick_x, pad.stick_x / 80.0, pad.stick_y, pad.stick_y / 80.0);
+  ImGui::Text("%s  X %d (%.4f)   Y %d (%.4f)", settings_lang::text("C-stick"), pad.sub_x, pad.sub_x / 80.0, pad.sub_y, pad.sub_y / 80.0);
+  ImGui::Text("L %d   R %d", pad.trig_l, pad.trig_r);
+  std::string held;
+  for (int i = 0; i < (int)A::Count; ++i)
+    if ((live >> i) & 1u) held += (held.empty() ? "" : ", ") + std::string(settings_lang::text(kActionTitles[i]));
+  ImGui::TextWrapped("%s %s", settings_lang::text("Pressed:"), held.empty() ? "-" : held.c_str());
+  if (kind == host::CaptureDevice::HidPad) {
+    std::string sent;
+    for (uint32_t bit = 1; bit; bit <<= 1) if (raw_buttons & bit) sent += (sent.empty() ? "" : ", ") + hid_button_name(bit);
+    ImGui::TextWrapped("%s %s", settings_lang::text("The controller sends:"), sent.empty() ? "-" : sent.c_str());
+  }
+
+  // One source on two actions: one press does both (a Z that is also Up).
+  for (int i = 0; i < kStepCount; ++i)
+    for (int j = i + 1; j < kStepCount; ++j) {
+      const int a = (int)kSteps[i], b = (int)kSteps[j];
+      const uint32_t both = binding_get(kind, index, a) & binding_get(kind, index, b);
+      if (!both) continue;
+      ImGui::PushID(1000 + i * 16 + j);
+      ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(1.0f, 0.75f, 0.25f, 1.0f));
+      ImGui::TextWrapped(settings_lang::text("One button does two things: %s and %s."), settings_lang::text(kActionTitles[a]), settings_lang::text(kActionTitles[b]));
+      ImGui::PopStyleColor();
+      char keep[64];
+      std::snprintf(keep, sizeof keep, "%s##keep_a", kActionTitles[a]);
+      ImGui::TextUnformatted(settings_lang::text("Keep only:"));
+      ImGui::SameLine();
+      if (settings_widgets::SmallButton(keep)) { binding_set(kind, index, b, binding_get(kind, index, b) & ~both); changed = true; }
+      std::snprintf(keep, sizeof keep, "%s##keep_b", kActionTitles[b]);
+      ImGui::SameLine();
+      if (settings_widgets::SmallButton(keep)) { binding_set(kind, index, a, binding_get(kind, index, a) & ~both); changed = true; }
+      ImGui::PopID();
+    }
+
+  if (step < 0) {
+    if (!rebinding && settings_widgets::Button("Set up step by step")) {
+      std::fill(std::begin(got), std::end(got), 0u);
+      step = 0; note.clear();
+      host::input_begin_capture(kind, index);
+    }
+    ImGui::SameLine();
+    if (settings_widgets::Button("Put this controller's layout back")) {
+      const bool own = kind == host::CaptureDevice::HidPad && host::hidpad_frame1_dinput(index);
+      if (kind == host::CaptureDevice::XInputPad) { host::g_pad_bindings[index] = host::default_pad_bindings()[0]; host::g_xinput_stick_invert[index] = 0; }
+      else {
+        host::g_hid_bindings[index] = own ? host::frame1_dinput_bindings()
+            : host::hidpad_b0xx_firmware4(index) ? host::b0xx_firmware4_bindings()
+            : host::hidpad_haybox_dinput(index) ? host::haybox_dinput_bindings() : host::default_hid_bindings()[0];
+        host::g_hid_stick_invert[index] = 0;
+      }
+      changed = true;
+    }
+    return changed;
+  }
+
+  // The setup: one press a step, nothing changed until the last one.
+  host::CaptureDevice dev; int value = 0, from = 0;
+  if (host::input_poll_capture(dev, value, from)) {
+    if (dev == host::CaptureDevice::None) { stop(); return changed; }   // Escape
+    const bool stick_push = kind == host::CaptureDevice::XInputPad && (value & 0x10000);
+    const uint32_t source = kind == host::CaptureDevice::XInputPad ? (uint32_t)(value & 0xFFFF) : (uint32_t)value;
+    int used = -1;
+    for (int i = 0; i < step; ++i) if (got[i] & source) used = i;
+    if (dev == kind && from == index && !stick_push && used < 0) { got[step] = source; ++step; note.clear(); }
+    else if (used >= 0)
+      note = std::string(settings_lang::text("That button is already:")) + " " + settings_lang::text(kActionTitles[(int)kSteps[used]]);
+    if (step < kStepCount) host::input_begin_capture(kind, index);
+  }
+  if (step < kStepCount) {
+    ImGui::TextColored(ImVec4(1.0f, 0.85f, 0.3f, 1.0f), settings_lang::text("Press %s (%d of %d)"),
+                       settings_lang::text(kActionTitles[(int)kSteps[step]]), step + 1, kStepCount);
+    if (!note.empty()) ImGui::TextWrapped("%s", note.c_str());
+    if (settings_widgets::Button("Skip")) {
+      note.clear();
+      if (++step < kStepCount) host::input_begin_capture(kind, index); else host::input_cancel_capture();
+    }
+    ImGui::SameLine();
+    if (settings_widgets::Button("Cancel##padtest")) { stop(); return changed; }
+  }
+  if (step >= kStepCount) {
+    uint32_t taken = 0;
+    for (uint32_t g : got) taken |= g;
+    // A skipped action keeps its button unless another step took it.
+    for (int i = 0; i < kStepCount; ++i) {
+      const int a = (int)kSteps[i];
+      binding_set(kind, index, a, got[i] ? got[i] : binding_get(kind, index, a) & ~taken);
+    }
+    if (taken) changed = true;
+    stop();
+  }
   return changed;
 }
 
@@ -6813,6 +6954,14 @@ bool settings_frame(SettingsState& state, RenderOptions& options) {
   // Round the zoomed layout up so a full-window panel covers the last pixel row.
   {
     auto& io = ImGui::GetIO();
+#ifdef __APPLE__
+    // SDL's backend gives a Retina window's size in points, with the pixels per point as the framebuffer
+    // scale. Work in pixels from here, as on Windows and Linux; the pointer stays in points (below).
+    const float retina = io.DisplayFramebufferScale.x > 0.0f ? io.DisplayFramebufferScale.x : 1.0f;
+    io.DisplaySize = ImVec2(io.DisplaySize.x * retina, io.DisplaySize.y * retina);
+#else
+    const float retina = 1.0f;
+#endif
     g_frame_pixel_size = io.DisplaySize;
     const float ui_scale = g_fill_window.load(std::memory_order_relaxed) ?
         g_window_scale.load(std::memory_order_relaxed) : game_ui_scale(io.DisplaySize.y);
@@ -6827,6 +6976,7 @@ bool settings_frame(SettingsState& state, RenderOptions& options) {
     io.DisplayFramebufferScale = ImVec2(ui_scale, ui_scale);
 #endif
     g_frame_ui_scale.store(ui_scale, std::memory_order_relaxed);
+    g_frame_pointer_scale.store(ui_scale / retina, std::memory_order_relaxed);
   }
 #ifdef YOUGAME_AGENT_TEST_HOOK
   if (const int frame = yougame::agent_test::ui_click_frame.load(std::memory_order_acquire);
@@ -6944,13 +7094,13 @@ bool settings_frame(SettingsState& state, RenderOptions& options) {
   // ...and after it, until the controller is let go (ZETETIK 12-15: the B just bound was still held, read as a fresh
   // press on the next frame, and closed the menu).
   static bool hold_after_rebind = false;
-  if (state.rebind_action >= 0) hold_after_rebind = true;
+  if (state.rebind_action >= 0 || pad_test_listening()) hold_after_rebind = true;
   else if (hold_after_rebind) {
     const auto& np = navigation_pads[nav_port & 3];
     if (!(np.button & 0x137F) && std::abs((int)np.stick_x) <= 40 && std::abs((int)np.stick_y) <= 40 && np.trig_l <= 170 && np.trig_r <= 170)
       hold_after_rebind = false;
   }
-  if (have_pad && nav_active && state.practice_pad_armed && (phob_native_open() || state.rebind_action >= 0 || hold_after_rebind)) {
+  if (have_pad && nav_active && state.practice_pad_armed && (phob_native_open() || state.rebind_action >= 0 || hold_after_rebind || pad_test_listening())) {
     auto& io = ImGui::GetIO();
     for (ImGuiKey k : {ImGuiKey_GamepadStart, ImGuiKey_GamepadBack, ImGuiKey_GamepadFaceDown, ImGuiKey_GamepadFaceRight,
                        ImGuiKey_GamepadDpadUp, ImGuiKey_GamepadDpadDown, ImGuiKey_GamepadDpadLeft, ImGuiKey_GamepadDpadRight,
@@ -7531,6 +7681,40 @@ bool settings_frame(SettingsState& state, RenderOptions& options) {
     const bool rui_active_viewport = !state.fill_window && !rui_never_drawn;
     if (rui_active_viewport) {
       gx::redesigned_ui::draw(ImVec2(gx0, gy0), ImVec2(gx0 + gw, gy0 + gh), ImGui::GetIO().DeltaTime);
+    }
+    if (!clean_replay && !state.fill_window && blast_map::enabled.load()) {
+      std::lock_guard<std::mutex> guard(blast_map::lock);
+      if (blast_map::visible) {
+        const auto& m = blast_map::frame;
+        const float u = gh / 720.f;
+        const float scale = std::min(gw * 0.20f / (m.right - m.left), gh * 0.18f / (m.top - m.bottom));
+        // Leave room for the replay takeover and frame data panel.
+        const ImVec2 lo(gx0 + 24*u, gy0 + (replay_control::active() ? 156.f : 52.f)*u);
+        auto point = [&](float x, float y) {
+          return ImVec2(lo.x + (x - m.left)*scale, lo.y + (m.top - y)*scale);
+        };
+        const ImVec2 hi = point(m.right, m.bottom);
+        auto* dl = ImGui::GetBackgroundDrawList();
+        dl->AddRectFilled(lo, hi, IM_COL32(12,18,37,161), 4*u);
+        dl->AddRect(lo, hi, IM_COL32(232,240,255,183), 4*u);
+        dl->PushClipRect(lo, hi, true);
+        for (int i = 0; i < m.stage_line_count; ++i) {
+          const auto& l = m.stage_lines[i];
+          dl->AddLine(point(l.x0,l.y0), point(l.x1,l.y1),
+                      l.platform ? IM_COL32(255,219,93,255) : IM_COL32(225,235,255,218), (l.floor ? 2.f : 1.f)*u);
+        }
+        const ImU32 colors[] = {IM_COL32(255,85,92,255), IM_COL32(86,161,255,255),
+                                IM_COL32(255,215,59,255), IM_COL32(83,228,136,255)};
+        for (int i = 0; i < 4; ++i) {
+          const auto& player = m.players[i];
+          if (!player.active) continue;
+          const ImVec2 pos = point(player.x,player.y);
+          const float radius = (player.outside ? 5.f : 3.5f)*u;
+          dl->AddCircleFilled(pos, radius + 1.5f*u, player.outside ? IM_COL32_WHITE : IM_COL32_BLACK);
+          dl->AddCircleFilled(pos, radius, colors[i]);
+        }
+        dl->PopClipRect();
+      }
     }
     // P1-4: suppress vanilla-positioned Coming Soon stickers while Redesigned Menus own the Online menu.
     const bool rui_menus_active = rui_active_viewport &&
@@ -8730,7 +8914,7 @@ bool settings_frame(SettingsState& state, RenderOptions& options) {
           }
           // Linux too (owner 11-24: the settings look the same as on Windows): the compat ShellExecuteA opens
           // the page with xdg-open.
-#if defined(_WIN32) || defined(__linux__)
+#if defined(_WIN32) || defined(__linux__) || defined(__APPLE__)
           if (settings_widgets::SmallButton("Authors' page")) ShellExecuteA(nullptr, "open", card.page, nullptr, nullptr, SW_SHOWNORMAL);
 #endif
           ImGui::PopID();
@@ -10074,7 +10258,7 @@ bool settings_frame(SettingsState& state, RenderOptions& options) {
     ImGui::SameLine();
     if (settings_widgets::SmallButton("+ Add")) texpack::open_packs_folder();
     wrapped_tooltip(settings_lang::text("Opens TexturePacks. Drop a folder of replacement PNGs there; HUD, menus, and stages are supported."));
-    ImGui::TextWrapped("%s", settings_lang::text("Texture packs can replace the HUD, menu art, and stage textures. Put a pack folder in TexturePacks, then turn it on here."));
+    ImGui::TextWrapped("%s", settings_lang::text("Put packs in TexturePacks or Dolphin replacements in User/Load/Textures/GALE01 beside the game, then turn them on here."));
     if (installed.empty()) {
       ImGui::TextWrapped("%s", settings_lang::text("None installed. Press + Add and drop a pack folder in."));
     } else {
@@ -10538,8 +10722,7 @@ bool settings_frame(SettingsState& state, RenderOptions& options) {
             ImGui::SetTooltip("%s", settings_lang::text("Uses a high-contrast colour-blind safe palette (Okabe-Ito) for P1-P4 and teams."));
           changed |= settings_toggle("Live 3D fighters in Character Select", &options.redesigned_ui_live3d);
           if (ImGui::IsItemHovered())
-            ImGui::SetTooltip("%s", settings_lang::text("Draws animated in-engine 3D fighters inside Character Select doors when supported.\n"
-                              "Automatically falls back to HD 3D portraits in Friends rooms, console sessions, and replays."));
+            ImGui::SetTooltip("%s", settings_lang::text("Animated 3D fighters in the Character Select doors."));
         }
         ImGui::EndDisabled();
         if (options.overlay_style != 8 && !state.legacy_presentation) {
@@ -12928,6 +13111,17 @@ bool settings_frame(SettingsState& state, RenderOptions& options) {
     // sound only, so each is yours alone, online and in replays too.
     settings_section("Community codes");
     {
+      bool on = blast_map::enabled.load();
+      if (settings_toggle("Blast zone HUD", &on)) {
+        std::lock_guard<std::mutex> guard(blast_map::lock);
+        blast_map::visible = false;
+        blast_map::enabled = on;
+        changed = true;
+      }
+      if (ImGui::IsItemHovered())
+        ImGui::SetTooltip("%s", settings_lang::text("Show the blast boundaries, stage and player positions when a fighter goes off-screen."));
+    }
+    {
       struct Code { uint32_t bit; const char* name; const char* tip; };
       static const Code kCodes[] = {
         {MU_DISPLAY_OPTION_HUD_FADE, "HUD transparency",
@@ -13007,7 +13201,7 @@ bool settings_frame(SettingsState& state, RenderOptions& options) {
     }
     if (ImGui::IsItemHovered())
       ImGui::SetTooltip("%s", settings_lang::text("Turn off vibration for GameCube adapters and Xbox controllers, including online play."));
-    if (host::lobby_beta()) {   // the mouse moves Melee's hand only in the lobby Beta
+    {   // the mouse moves Melee's hand in a Friends room, and in every menu with the lobby Beta
       bool mouse_menus = host::mouse_menu::enabled();
       if (settings_toggle("Mouse in menus", &mouse_menus)) { host::mouse_menu::set_enabled(mouse_menus); changed = true; }
       if (ImGui::IsItemHovered())
@@ -13657,6 +13851,19 @@ bool settings_frame(SettingsState& state, RenderOptions& options) {
           draw_controller_test(tab_index);
           ImGui::PopID();
         }
+        if (tab_kind == host::CaptureDevice::HidPad || tab_kind == host::CaptureDevice::XInputPad) {
+          ImGui::Spacing();
+          if (settings_widgets::CollapsingHeader("Controller test and setup")) {
+            const bool hid = tab_kind == host::CaptureDevice::HidPad;
+            bool want_play = false;
+            ImGui::PushID("pad_test");
+            changed |= draw_pad_test(tab_kind, tab_index, hid ? snap.hid_pad[tab_index] : snap.xinput_pad[tab_index], live,
+                                     hid ? snap.hid_buttons[tab_index] : 0u, tab_connected(tab), port_of_tab(tab),
+                                     state.rebind_action >= 0, &want_play);
+            ImGui::PopID();
+            if (want_play) set_port_source(0, source_of_tab(tab));
+          }
+        }
         // An Xbox-mode pad's sticks have a PhobGCC slot too (4 + pad; owner 12-12, a HayBox with a PhobGCC stick).
         if ((tab_kind == host::CaptureDevice::GCAdapter || tab_kind == host::CaptureDevice::XInputPad) &&
             settings_widgets::CollapsingHeader("PhobGCC")) {
@@ -13670,6 +13877,8 @@ bool settings_frame(SettingsState& state, RenderOptions& options) {
           if (settings_widgets::Button("B0XX (vJoy / b0xx-ahk)")) { host::g_hid_bindings[tab_index] = host::vjoy_b0xx_bindings(); changed = true; }
           ImGui::SameLine();
           if (settings_widgets::Button("B0XX-layout box (HayBox)")) { host::g_hid_bindings[tab_index] = host::haybox_dinput_bindings(); changed = true; }
+          ImGui::SameLine();
+          if (settings_widgets::Button("Frame1 (DInput)")) { host::g_hid_bindings[tab_index] = host::frame1_dinput_bindings(); changed = true; }
           ImGui::SameLine();
           if (settings_widgets::Button("Generic")) { host::g_hid_bindings[tab_index] = host::default_hid_bindings()[0]; changed = true; }
           settings_hint("vJoy and HayBox boxes in DInput mode get their layout automatically.");
@@ -13858,6 +14067,8 @@ bool settings_frame(SettingsState& state, RenderOptions& options) {
     changed |= settings_toggle("Clock (under the FPS)", &options.show_clock);
     if (ImGui::IsItemHovered())
       ImGui::SetTooltip("%s", settings_lang::text("The time of day in the top left corner, as Slippi Dolphin's clock shows it."));
+    if (options.show_clock)
+      changed |= settings_slider("Clock size", &g_clock_size_percent, 50, 250, "%d%%");
     // VRAM has its own line in the Video tab, right by the settings that move it; no overlay needed.
     {
       // One row (owner 11-24: no more rows): off, the ping held a second at a time, or every reading.
@@ -14550,6 +14761,7 @@ bool settings_frame(SettingsState& state, RenderOptions& options) {
         else
           std::snprintf(lines[n++], sizeof lines[0], "FPS: %.0f", ImGui::GetIO().Framerate);
       }
+      const int clock_line = options.show_clock ? n : -1;
       if (options.show_clock) {
         // Slippi Dolphin's OSD clock (RenderBase.cpp, bShowOSDClock): std::put_time(localtime, "%X"), which in
         // the C locale is HH:MM:SS, on the cyan text right under the FPS.
@@ -14589,16 +14801,26 @@ bool settings_frame(SettingsState& state, RenderOptions& options) {
       if (vram_line && n < 5) std::snprintf(lines[n++], sizeof lines[0], "VRAM: %.1f / %.1f GB", vram_used, vram_total);
       const OverlayBounds bounds = overlay_bounds();
       ImVec2 at(bounds.left + 10, bounds.top + 8);
+      // Keep the performance lines clear of the replay takeover readout.
+      if (replay_control::active() && options.show_clock && !state.open && !state.menu_open) {
+        const float unit = (bounds.bottom - bounds.top) / 720.f;
+        at.y += (blast_map::enabled.load() ? 296.f : 148.f) * unit;
+      }
       float wide = 0;
-      for (int i = 0; i < n; ++i) wide = std::max(wide, ImGui::CalcTextSize(settings_lang::text(lines[i])).x);
+      const float clock_scale = g_clock_size_percent * 0.01f;
+      const float height = line_h * n + (clock_line >= 0 ? ImGui::GetFontSize() * (clock_scale - 1.f) : 0.f);
+      for (int i = 0; i < n; ++i)
+        wide = std::max(wide, ImGui::CalcTextSize(settings_lang::text(lines[i])).x * (i == clock_line ? clock_scale : 1.f));
       const bool graph_there = options.performance_overlay && perf_max.x > perf_min.x &&
-                               at.x < perf_max.x && at.x + wide > perf_min.x && at.y < perf_max.y && at.y + line_h * n > perf_min.y;
+                               at.x < perf_max.x && at.x + wide > perf_min.x && at.y < perf_max.y && at.y + height > perf_min.y;
       if (graph_there) at.y = perf_max.y + 6;
       ImDrawList* fg = ImGui::GetForegroundDrawList();
       for (int i = 0; i < n; ++i) {
-        const ImVec2 p(at.x, at.y + line_h * i);
-        fg->AddText(ImVec2(p.x + 1, p.y + 1), IM_COL32(0, 0, 0, 200), settings_lang::text(lines[i]));
-        fg->AddText(p, IM_COL32(0, 255, 255, 255), settings_lang::text(lines[i]));
+        const ImVec2 p = at;
+        const float size = ImGui::GetFontSize() * (i == clock_line ? clock_scale : 1.f);
+        at.y += line_h + (size - ImGui::GetFontSize());
+        fg->AddText(ImGui::GetFont(), size, ImVec2(p.x + 1, p.y + 1), IM_COL32(0, 0, 0, 200), settings_lang::text(lines[i]));
+        fg->AddText(ImGui::GetFont(), size, p, IM_COL32(0, 255, 255, 255), settings_lang::text(lines[i]));
       }
     }
     if (options.performance_overlay && !clean_replay) {
@@ -14793,13 +15015,15 @@ bool settings_frame(SettingsState& state, RenderOptions& options) {
   }
   draw_update_handoff_notice();
   ImGui::Render();
-  // Apply opacity after ImGui has built the overlay: this includes the game-facing custom
-  // geometry and images as well as standard widgets, leaving the emulated frame visible beneath.
+  // Only settings and its children own this opacity. Gameplay overlays share
+  // the ImGui frame, including the Main Stage HUD and player tags.
   if (options.settings_transparency > 0) {
     const float alpha_scale = 1.0f - options.settings_transparency / 100.0f;
-    ImDrawData* data = ImGui::GetDrawData();
-    for (int list_index = 0; list_index < data->CmdListsCount; ++list_index) {
-      ImDrawList* list = data->CmdLists[list_index];
+    for (ImGuiWindow* window : ImGui::GetCurrentContext()->Windows) {
+      if (!window->Active || !window->RootWindow) continue;
+      const char* root = window->RootWindow->Name;
+      if (std::strcmp(root, "PC settings") && !std::strstr(root, "###legacy_old_settings")) continue;
+      ImDrawList* list = window->DrawList;
       for (ImDrawVert& vertex : list->VtxBuffer) {
         const uint32_t alpha = (vertex.col >> IM_COL32_A_SHIFT) & 0xff;
         const uint32_t scaled = (uint32_t)std::lround(alpha * alpha_scale);

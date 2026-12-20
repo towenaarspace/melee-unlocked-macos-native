@@ -181,7 +181,7 @@ static void sv_darken(HSD_JObj* j, int amount)
 }
 static const char* sv_joint_name(HSD_JObj* j)
 {
-    return DP(((HSD_Joint*) (mu_uptr) j->id)->class_name);
+    return DP(((HSD_Joint*) MU_Z(j->id))->class_name);
 }
 /* +376C SaturnSimple_Generate: one Mr. Saturn on a path joint; a "water" child gets the ripple
  * effect, a "cave" child darkens the new model. */

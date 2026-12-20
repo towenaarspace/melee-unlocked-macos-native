@@ -17,6 +17,9 @@ void open(const std::string& code, int variant, bool public_room, int privacy = 
 void allow(const std::string& user);   // host: an invited player may join even a friends-only or private room
 std::string locked_code();             // host: this room's code while it has a password, else ""
 void start();
+#ifdef __APPLE__
+void game_ended(const std::string& arena);
+#endif
 void invite();
 bool chat_send(const std::string& expected_room_code, const std::string& text);
 bool test_loopback_room();  // isolated launcher fixture, never a production login override

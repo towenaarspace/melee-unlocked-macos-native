@@ -20,6 +20,14 @@
 #include <unistd.h>
 #if defined(__x86_64__) || defined(__i386__)
 #include <x86intrin.h>
+#elif defined(__aarch64__)
+// The Apple silicon host: the virtual counter stands in for the TSC (callers measure its rate).
+inline unsigned long long __rdtsc() { unsigned long long v; __asm__ volatile("mrs %0, cntvct_el0" : "=r"(v)); return v; }
+// The rotates x86intrin.h supplies elsewhere.
+inline unsigned int _rotl(unsigned int v, int s) { s &= 31; return (v << s) | (v >> ((32 - s) & 31)); }
+inline unsigned int _rotr(unsigned int v, int s) { s &= 31; return (v >> s) | (v << ((32 - s) & 31)); }
+inline unsigned long long _rotl64(unsigned long long v, int s) { s &= 63; return (v << s) | (v >> ((64 - s) & 63)); }
+inline unsigned long long _rotr64(unsigned long long v, int s) { s &= 63; return (v >> s) | (v << ((64 - s) & 63)); }
 #endif
 
 #define WINAPI
@@ -222,10 +230,10 @@ inline LONG InterlockedDecrement(volatile LONG* v) { return __atomic_sub_fetch(v
 inline LONG InterlockedExchange(volatile LONG* v, LONG x) { return __atomic_exchange_n(v, x, __ATOMIC_SEQ_CST); }
 inline LONG InterlockedCompareExchange(volatile LONG* v, LONG x, LONG cmp) {
   __atomic_compare_exchange_n(v, &cmp, x, false, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST); return cmp; }
-#if defined(__x86_64__) || defined(__i386__)
-inline void YieldProcessor() { _mm_pause(); }
+#if defined(__aarch64__)
+inline void YieldProcessor() { __asm__ volatile("yield"); }
 #else
-inline void YieldProcessor() { __builtin_arm_yield(); }   // the Apple Silicon launcher (port/mac/launcher)
+inline void YieldProcessor() { _mm_pause(); }
 #endif
 inline void MemoryBarrier() { __atomic_thread_fence(__ATOMIC_SEQ_CST); }
 

@@ -36,7 +36,10 @@ void enet_socket_destroy(ENetSocket) {}
 int enet_socket_bind(ENetSocket, const ENetAddress* a) { ++binds; bound = a->port; return bind_ok ? 0 : -1; }
 int enet_socket_get_address(ENetSocket, ENetAddress* a) { a->host = ENET_HOST_ANY; a->port = bound; return 0; }
 int enet_socket_set_option(ENetSocket, ENetSocketOption, int) { return 0; }
-int enet_socket_send(ENetSocket, const ENetAddress*, const ENetBuffer* b, size_t n) {
+std::vector<uint8_t> last_sent;
+ENetAddress last_to{};
+int enet_socket_send(ENetSocket, const ENetAddress* to, const ENetBuffer* b, size_t n) {
+  if (n == 1 && to) { last_to = *to; last_sent.assign((const uint8_t*)b[0].data, (const uint8_t*)b[0].data + b[0].dataLength); }
   size_t total = 0; for (size_t i = 0; i < n; ++i) total += b[i].dataLength; return int(total);
 }
 int enet_socket_receive(ENetSocket, ENetAddress* a, ENetBuffer* b, size_t) {
@@ -113,6 +116,28 @@ int main() {
     check(receive(host, loopback, {0}, 250) == 1 && last_event == (ENetEventType)42 && incoming.empty() && parsed == 1,
         "empty and truncated datagrams continue host service through following wake");
     logs.swap(wake_logs);
+  }
+  {   // A peer still punching is answered by the match's own socket, so nobody waits for it before connecting.
+    EnetIngress late;
+    late.clock = [] { return now; };
+    late.log = [](const char* s) { logs.emplace_back(s); };
+    late.senders.allow({peer.host, peer.port});
+    late.own_player = 1;
+    late.punch = {{{peer.host, peer.port}, 0x1122334455667788ull, 0x99aabbccddeeff00ull, 2}};
+    late.attach(host);
+    const auto wire = [](std::array<uint8_t, 14> p) { return std::vector<uint8_t>(p.begin(), p.end()); };
+    const int before = parsed;
+    last_sent.clear();
+    receive(host, peer, wire(probe_bytes(0, 0x1122334455667788ull, 2)));
+    Probe ack;
+    check(probe(last_sent.data(), last_sent.size(), ack) && ack.type == 1 && ack.player == 1 && ack.token == 0x99aabbccddeeff00ull &&
+              last_to.host == peer.host && last_to.port == peer.port, "a late probe gets its ack");
+    last_sent.clear();
+    receive(host, peer, wire(probe_bytes(0, 0x1122334455667789ull, 2)));   // another token
+    receive(host, peer, wire(probe_bytes(0, 0x1122334455667788ull, 3)));   // another player
+    receive(host, peer, wire(probe_bytes(1, 0x1122334455667788ull, 2)));   // an ack is never answered
+    receive(host, stranger, wire(probe_bytes(0, 0x1122334455667788ull, 2)));
+    check(last_sent.empty() && parsed == before, "any other probe is dropped, never answered or parsed");
   }
   ingress.attach(host);
   // Wire sent-time/checksum flags must not underflow decompressor input length.

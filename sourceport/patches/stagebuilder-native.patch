@@ -310,7 +310,7 @@ index a9a2bef..ebcac54 100644
  #else
              SEL_VS_NAME
 diff --git a/src/melee/mn/mnstagesel.c b/src/melee/mn/mnstagesel.c
-index 558d5a2..6f20347 100644
+index 014f5c7..02902cc 100644
 --- a/src/melee/mn/mnstagesel.c
 +++ b/src/melee/mn/mnstagesel.c
 @@ -760,6 +760,17 @@ void mnStageSel_80259C28(void)
@@ -331,7 +331,37 @@ index 558d5a2..6f20347 100644
      if (mexsel_map != NULL) {
          if (!mnStageSel_MexPick()) {
              return;
-@@ -1094,9 +1105,19 @@ void fn_8025A310(HSD_GObj* gobj)
+@@ -866,6 +877,14 @@ skip_randomize:
+     sfxForward();
+ }
+ 
++#ifdef MU_NATIVE
++static void mnStageSel_SbNameHidden(HSD_GObj* gobj, intptr_t pass)
++{
++    (void) gobj;
++    (void) pass;
++}
++#endif
++
+ void fn_80259D84(HSD_GObj* gobj)
+ {
+     struct StageSelUserData* temp_r31 = HSD_GObjGetUserData(gobj);
+@@ -876,6 +895,14 @@ void fn_80259D84(HSD_GObj* gobj)
+         else HSD_JObjClearFlags(jobj, JOBJ_HIDDEN);
+     }
+ #endif
++#ifdef MU_NATIVE
++    /* Stage Builder fork: the cursor on the Custom stage tile (or its list open) is on no retail stage, so the last
++     * stage's name banner is not drawn while the tile shows its own name (stagebuilder_fork/sb_play.c). Only its
++     * draw is skipped: the banner's joints and animation are left as they are. */
++    if (mexsel_map == NULL && sb_sss_offered()) {
++        gobj->render_cb = sb_sss_hovered() ? mnStageSel_SbNameHidden : HSD_GObj_JObjCallback;
++    }
++#endif
+ 
+     switch (temp_r31->x2) {
+     case 0:
+@@ -1094,9 +1121,19 @@ void fn_8025A310(HSD_GObj* gobj)
      }
      HSD_JObjGetTranslation(jobj, &sp1C);
      sp1C.x = 0.03f * mnStageSel_804D6CAC + sp1C.x;
@@ -351,7 +381,7 @@ index 558d5a2..6f20347 100644
      if (27.0F < sp1C.x) {
          sp1C.x = 27.0F;
      }
-@@ -1113,6 +1134,7 @@ void fn_8025A310(HSD_GObj* gobj)
+@@ -1113,6 +1150,7 @@ void fn_8025A310(HSD_GObj* gobj)
  #ifdef MU_NATIVE
      mu_rui_sss_cur_x = sp1C.x;
      mu_rui_sss_cur_y = sp1C.y;
@@ -359,7 +389,7 @@ index 558d5a2..6f20347 100644
      if (mexsel_map != NULL) {
          mnStageSel_MexHover(&sp1C);
          return;
-@@ -1196,6 +1218,15 @@ void fn_8025A560(HSD_GObj* gobj)
+@@ -1196,6 +1234,15 @@ void fn_8025A560(HSD_GObj* gobj)
              HSD_JObjSetTranslateX(jobj, 100.0F);
          }
      } else
@@ -375,7 +405,7 @@ index 558d5a2..6f20347 100644
  #endif
      if (mnStageSel_804D6CAE < 0x16 && (mnStageSel_804D6CAE & 1) &&
          mnStageSel_803F06D0[mnStageSel_804D6CAE].x8 == 0)
-@@ -1309,6 +1340,25 @@ static inline HSD_JObj* get_jobj(HSD_GObj* gobj)
+@@ -1312,6 +1359,25 @@ static inline HSD_JObj* get_jobj(HSD_GObj* gobj)
      return jobj;
  }
  
@@ -401,7 +431,7 @@ index 558d5a2..6f20347 100644
  void mnStageSel_Scene_OnEnter(void* arg0)
  {
      HSD_JObj* spDC[0x13];
-@@ -1414,6 +1464,9 @@ void mnStageSel_Scene_OnEnter(void* arg0)
+@@ -1417,6 +1483,9 @@ void mnStageSel_Scene_OnEnter(void* arg0)
  #endif
              gobj->gxlink_prios = 0x11;
              HSD_GObj_SetupProc(gobj, mn_8022BA1C, 5);
@@ -411,7 +441,7 @@ index 558d5a2..6f20347 100644
          }
  
          {
-@@ -1597,6 +1650,11 @@ void mnStageSel_Scene_OnEnter(void* arg0)
+@@ -1600,6 +1669,11 @@ void mnStageSel_Scene_OnEnter(void* arg0)
                  break;
              }
          }

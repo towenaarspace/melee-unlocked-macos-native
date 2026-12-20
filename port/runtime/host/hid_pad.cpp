@@ -68,6 +68,15 @@ struct Slot {
   int8_t f1_enc[8] = {-1, -1, -1, -1, -1, -1, -1, -1};   // per axis, from the first report
   int8_t stick_enc[8] = {-1, -1, -1, -1, -1, -1, -1, -1};   // other pads' stick axes (hid_stick_encoding)
   int8_t f1_trig_enc[2] = {-1, -1};
+#ifdef _WIN32
+  int8_t f1_slider_order = 1;          // frame1_slider_order: Windows lists the second slider first
+#else
+  int8_t f1_slider_order = 0;
+#endif
+  uint8_t f1_trig[2] = {0, 0};         // both sliders as sent, in data index order
+  uint8_t f1_origin[2] = {kTriggerOriginUnknown, kTriggerOriginUnknown};
+  int log_sticks = 40;                 // settled stick values, for a report about a coordinate
+  int8_t logged_x = 0, logged_y = 0;
   std::string name;
   bool ready = false;
   // Latest decoded state.
@@ -483,7 +492,7 @@ bool hidpad_raw_input(void* device_handle, const uint8_t* report, uint32_t size,
             const unsigned long raw = data[d].RawValue;
             const int bits = s.axes[6].bits ? s.axes[6].bits : 16;
             if (s.f1_trig_enc[t] < 0) s.f1_trig_enc[t] = frame1_trigger_encoding(raw, bits);
-            (t == 0 ? pad.trig_l : pad.trig_r) = frame1_trigger(raw, bits, s.f1_trig_enc[t]);
+            s.f1_trig[t] = frame1_trigger(raw, bits, s.f1_trig_enc[t]);
           }
       }
     }
@@ -637,6 +646,27 @@ bool hidpad_raw_input(void* device_handle, const uint8_t* report, uint32_t size,
       if (v >= 3 && v <= 5) mask |= host::HID_HAT_DOWN;
       if (v >= 5) mask |= host::HID_HAT_LEFT;
     }
+  }
+
+  if (s.frame1 && s.slider_count == 2) {
+    const int order = frame1_slider_order(mask, s.f1_trig[0], s.f1_trig[1]);
+    if (order >= 0 && order != s.f1_slider_order) {
+      s.f1_slider_order = (int8_t)order;
+      host::log("hid pad %d: Frame1 sliders: the first is %s", index + 1, order ? "R" : "L");
+    }
+    const uint8_t a = frame1_trigger_game(s.f1_trig[0], &s.f1_origin[0]), b = frame1_trigger_game(s.f1_trig[1], &s.f1_origin[1]);
+    pad.trig_l = s.f1_slider_order ? b : a;
+    pad.trig_r = s.f1_slider_order ? a : b;
+  } else if (s.frame1 && s.slider_count == 1) {
+    pad.trig_l = frame1_trigger_game(s.f1_trig[0], &s.f1_origin[0]);
+  }
+  // Box coordinates, as sent and as read: a shield drop or wavedash report needs the exact numbers.
+  if (s.frame1 && !s.log_reports && s.log_sticks && (pad.stick_x || pad.stick_y) &&
+      (pad.stick_x != s.logged_x || pad.stick_y != s.logged_y)) {
+    --s.log_sticks;
+    s.logged_x = pad.stick_x; s.logged_y = pad.stick_y;
+    host::log("hid pad %d: stick %d,%d from X %04lX Y %04lX (buttons %08X, triggers %u/%u)", index + 1, pad.stick_x, pad.stick_y,
+              (unsigned long)s.raw[0], (unsigned long)s.raw[1], mask, pad.trig_l, pad.trig_r);
   }
 
   if (s.log_reports) {

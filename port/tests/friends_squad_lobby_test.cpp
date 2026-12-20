@@ -1,6 +1,9 @@
 /* Based on Squad Strike by Chris (x9x9x9x9x9), https://github.com/x9x9x9x9x9/squad-strike v1.0.0, used with the author's permission (11-03-2026).
  * Squad Strike idea: Chris's friend Tyler (Squad Strike Gecko codes).
  */
+#ifdef __APPLE__
+namespace host { inline void log(const char*, ...) {} }
+#endif
 #include "yougame_lobby_setup.h"
 #include "yougame_lobby_screen.h"
 #include "yougame_compatibility.h"
@@ -12,6 +15,9 @@
 using namespace yougame::lobby;
 #define CHECK(x) do { if (!(x)) { std::fprintf(stderr, "line %d: %s\n", __LINE__, #x); std::exit(1); } } while (0)
 const std::string budget(64, 'a');
+#if MU_SQUAD
+#include "lobby_rules_sync.h"
+#endif
 static std::vector<Pick> line(int first = 0, int count = 4) {
   std::vector<Pick> out;
   for (int i = 0; i < count; ++i) out.push_back({first+i, i%2, 0});
@@ -82,7 +88,9 @@ int main() {
   }
   auto f = lineup_frame(1, line(), 1); f.erase("rev"); CHECK(!valid_outgoing(f));
   f = lineup_frame(1, line(), 1); f["rev"] = -1; CHECK(!valid_outgoing(f));
-  f = lineup_frame(1, line(), 1); f["seat"] = 4; CHECK(!valid_outgoing(f));
+  f = lineup_frame(1, line(), 1); f["seat"] = 4; CHECK(valid_outgoing(f));
+  f["seat"] = 5; CHECK(valid_outgoing(f));
+  f["seat"] = 6; CHECK(!valid_outgoing(f));
   f = lineup_frame(1, line(), 1); f["extra"] = true; CHECK(!valid_outgoing(f));
   f = hello_frame("settings", "card"); CHECK(valid_outgoing(f));
   f["squadVersion"] = 3; f["squadBudget"] = budget; CHECK(valid_outgoing(f));
@@ -136,7 +144,7 @@ int main() {
   for (int n : {1, 3, 4}) {
     auto bad = frozen(); if (n == 1) bad["seats"].erase(1);
     while (bad["seats"].size() < size_t(n)) { auto seat = bad["seats"][0]; seat["seat"] = bad["seats"].size(); bad["seats"].push_back(seat); }
-    CHECK(build(bad).why == "squad_two_players");
+    CHECK(build(bad).why == "mode seats");
   }
   changed = frozen(); changed["seats"][1]["kind"] = "cpu"; changed["seats"][1]["level"] = 4;
   CHECK(build(changed).why == "squad_two_players");
@@ -150,14 +158,17 @@ int main() {
   setup.rules.teams = true; CHECK(plan(setup, "a", {}, {}, Profile::FriendsV2, budget).why == "squad_rules");
   setup.rules.teams = false; setup.rules.time = true; CHECK(plan(setup, "a", {}, {}, Profile::FriendsV2, budget).why == "squad_rules");
   setup.rules.time = false; setup.rules.stocks = 3; CHECK(plan(setup, "a", {}, {}, Profile::FriendsV2, budget).why == "squad_rules");
-  // Host cycles three states; rules return with the host's prior timer, pause and stocks.
+  // Host cycles all four modes; rules return with the host's prior timer, pause and stocks.
   Session host(options()); st = room(false); st["rules"]["stocks"] = 3; st["rules"]["minutes"] = 0; st["rules"]["pause"] = true;
   host.squad_admission(budget); host.receive(st); frames(host);
   CHECK(host.cycle_mode()); auto out = frames(host); CHECK(out.size() == 1 && out[0]["rules"]["teams"] == true);
-  st["rules"] = out[0]["rules"]; st["rev"] = st["rev"].get<int>() + 1; host.receive(st); CHECK(host.cycle_mode()); out = frames(host);
+  st["mode"] = out[0]["mode"]; st["rules"] = out[0]["rules"]; st["rev"] = st["rev"].get<int>() + 1; host.receive(st); CHECK(host.cycle_mode()); out = frames(host);
   CHECK(out.size() == 1 && out[0]["rules"]["squad"] == true && out[0]["rules"]["stocks"] == 4 && out[0]["rules"]["teams"] == false);
-  st["rules"] = out[0]["rules"]; st["rev"] = st["rev"].get<int>() + 1; host.receive(st); CHECK(host.cycle_mode()); out = frames(host);
-  CHECK(out.size() == 1 && !out[0]["rules"].count("squad") && out[0]["rules"]["teams"] == false && out[0]["rules"]["stocks"] == 3 && out[0]["rules"]["minutes"] == 0 && out[0]["rules"]["pause"] == true);
+  st["mode"] = out[0]["mode"]; st["rules"] = out[0]["rules"]; st["rev"] = st["rev"].get<int>() + 1; host.receive(st); CHECK(host.cycle_mode()); out = frames(host);
+  CHECK(out.size() == 1 && out[0]["mode"] == kMeleeVsMode && out[0]["rules"]["teams"] == true);
+  st["mode"] = out[0]["mode"]; st["rules"] = out[0]["rules"]; st["rev"] = st["rev"].get<int>() + 1;
+  CHECK(host.receive(st)); CHECK(host.cycle_mode()); out = frames(host);
+  CHECK(out.size() == 1 && out[0]["mode"] == "ffa" && !out[0]["rules"].count("squad") && out[0]["rules"]["teams"] == false && out[0]["rules"]["stocks"] == 3 && out[0]["rules"]["minutes"] == 0 && out[0]["rules"]["pause"] == true);
   Session guest(options("b")); guest.squad_admission(budget); guest.receive(room()); frames(guest);
   CHECK(!guest.cycle_mode() && !guest.pick({1,0,0}) && !guest.unpick());
   CHECK(guest.lineup(line(8, 2))); out = frames(guest); CHECK(out.size() == 1 && out[0]["op"] == "lineup" && out[0]["seat"] == 1);
@@ -169,7 +180,7 @@ int main() {
   // Refused starts are never retried as an ordinary start (including old input-delay fallback).
   for (const char* error : {"shape", "revision", "squad_two_players", "squad_capability", "squad_budget", "pick_required", "squad_rules"}) {
     Session h(options()); h.squad_admission(budget); h.receive(room()); frames(h);
-    CHECK(h.start(31)); out = frames(h); CHECK(out.size() == 1 && out[0]["op"] == "start");
+    sync_rules_x_for_test(h); CHECK(h.start(31)); out = frames(h); CHECK(out.size() == 1 && out[0]["op"] == "start");
     st = room(); st["error"] = error; st["action"] = "start"; h.receive(st);
     CHECK(frames(h).empty() && h.state().rules.squad && !h.has_setup() && h.refusal() == error);
     Control c; c.run(h); ScreenFlags sf; sf.armed = true;
@@ -183,10 +194,12 @@ int main() {
     CHECK(std::string(mu_lobby_hint_text(MU_LOBBY_HINT_SQUAD_TWO)) == "Squad Strike is 2 players for now.");
     Control control; ScreenFlags flags; flags.armed = true; control.run(h);
     CHECK(screen_view(control.view(), flags).block_hint == MU_LOBBY_HINT_SQUAD_TWO);
-    st["rules"]["squad"] = false; st["rules"]["teams"] = true; h.receive(st); CHECK(h.cycle_mode());
-    CHECK(h.refusal() == "squad_two_players" && frames(h).size() == 1);
+    st["mode"] = "teams"; st["rules"].erase("squad"); st["rules"]["teams"] = true; h.receive(st); CHECK(h.cycle_mode());
+    CHECK(h.refusal() == "squad_two_players");
+    auto requests = frames(h);
+    CHECK(requests.size() == 1 && requests.front()["mode"] == "squad");
   }
-  Session ready(options()); ready.squad_admission(budget); ready.receive(room());
+  Session ready(options()); ready.squad_admission(budget); ready.receive(room()); sync_rules_x_for_test(ready);
   CHECK(ready.can_start() == StartBlock::None);
   st = room(); st["seats"][1]["lineup"].erase(3); ready.receive(st);
   CHECK(ready.can_start() == StartBlock::PickRequired);

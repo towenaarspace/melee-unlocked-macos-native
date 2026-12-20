@@ -13,7 +13,7 @@ file(STRINGS "${PROJECT_SOURCE_DIR}/VERSION" MELEE_LAUNCHER_VERSION LIMIT_COUNT 
 
 # ---------------------------------------------------------------------------- core
 set(MELEE_LAUNCHER_CORE_COMPAT_SOURCES
-  core/launcher_core.cpp core/lobby_core.cpp core/mods_core.cpp core/lang_core.cpp core/links_core.cpp
+  core/launcher_core.cpp core/lobby_core.cpp core/mods_core.cpp core/lang_core.cpp core/links_core.cpp core/lunar_core.cpp
   "${PORT}/app/launcher_melee_assets.cpp" "${PORT}/app/launcher_replay_data.cpp" "${PORT}/app/launcher_lobby_p2p.cpp" "${PORT}/app/launcher_yougame.cpp"
   "${PORT}/runtime/host/updater.cpp" "${COMPAT}/compat.cpp" "${COMPAT}/winhttp_ws.cpp"
   "${PORT}/app/launcher_mod_catalog.cpp" "${PORT}/runtime/host/mod_scan.cpp" "${PORT}/runtime/host/mod_profile.cpp"
@@ -118,6 +118,13 @@ add_executable(linux_launcher_core_test "${PORT}/tests/linux_launcher_core_test.
 target_link_libraries(linux_launcher_core_test PRIVATE melee_launcher_core)
 target_compile_options(linux_launcher_core_test PRIVATE -UNDEBUG)
 add_test(NAME linux_launcher_core COMMAND linux_launcher_core_test)
+# Lunar Melee uploads (port/app/lunar_upload.h), the same test as Windows' port_lunar_upload_test.
+add_executable(linux_lunar_upload_test "${PORT}/tests/lunar_upload_test.cpp")
+target_include_directories(linux_lunar_upload_test PRIVATE "${PORT}/app" "${PORT}/third_party")
+target_compile_features(linux_lunar_upload_test PRIVATE cxx_std_17)
+target_compile_options(linux_lunar_upload_test PRIVATE -UNDEBUG)
+target_link_libraries(linux_lunar_upload_test PRIVATE Threads::Threads)
+add_test(NAME linux_lunar_upload COMMAND linux_lunar_upload_test)
 # The Brawl Online palette the Qt launcher draws with, held to the Windows values.
 add_executable(launcher_skin_palette_test "${PORT}/tests/launcher_skin_palette_test.cpp")
 target_include_directories(launcher_skin_palette_test PRIVATE "${PORT}/app")

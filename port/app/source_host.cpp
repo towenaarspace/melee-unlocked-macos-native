@@ -11,6 +11,10 @@
 #include "controls.h"   // tap jump off and tilt stick (MuHostApi.control_flags)
 #include "../runtime/host/mu_plugin.h"
 #include "test_env.h"
+#include "guest_high.h"   // where the console addresses live (1<<40 on Apple silicon)
+#if defined(__APPLE__) && defined(__aarch64__)
+#include "../mac/arm64_address_repair.h"
+#endif
 #include "squad_stage_rules.h"
 #include "flow_trace.h"   // MELEE_TEST_FLOW_TRACE: tools/flow_audit.py
 #include "layer_fingerprint.h"
@@ -104,7 +108,7 @@
 #include "lab_view.h"
 #include "walter_egg.h"
 #include "gecko_session.h"
-#include "../runtime/abi/mu_look_snapshot.h"
+#include "../runtime/gx/blast_map.h"
 // Both builds: the neutral netplay state. In the build without the Slippi layer it also answers the
 // Slippi names; in the normal build a peer-to-peer session (--p2p-*) is found through it.
 #include "netplay_state.h"
@@ -234,17 +238,18 @@ yougame::console::Pads console_hardware() {
   return pads;
 }
 
-constexpr uintptr_t MEM1_BASE = 0x80000000u;
+// host::kGuestHigh is 0 except on Apple silicon, where the console's addresses sit at 1<<40 (guest_high.h).
+constexpr uintptr_t MEM1_BASE = host::kGuestHigh | 0x80000000u;
 constexpr uint32_t MEM1_SIZE = 40u << 20;   // the console's 24 MB, grown for 8-byte pointers; the game image follows
-constexpr uintptr_t LOCKED_CACHE_BASE = 0xE0000000u;
+constexpr uintptr_t LOCKED_CACHE_BASE = host::kGuestHigh | 0xE0000000u;
 constexpr uint32_t LOCKED_CACHE_SIZE = 16u << 10;
 // Right after MEM1, so the game's own statics (the font atlas, static textures) have a physical
 // address the GX texture and display-list registers can hold: 26 bits, the first 64 MB.
-constexpr uintptr_t GAME_IMAGE_BASE = 0x82800000u;
+constexpr uintptr_t GAME_IMAGE_BASE = host::kGuestHigh | 0x82800000u;
 // The end of what GX can address: the game image must fit below it. The range itself is held from
 // startup by g_game_image_reservation (below); in the YouGame sandbox, with bottom-up ASLR on, the
 // process's early allocations (the GPU driver's among them) otherwise land anywhere in the low 4 GB.
-constexpr uintptr_t GAME_IMAGE_HOLD_END = 0x84000000u;
+constexpr uintptr_t GAME_IMAGE_HOLD_END = host::kGuestHigh | 0x84000000u;
 
 // The game library must load at GAME_IMAGE_BASE. Everything the host does before loading it (mod
 // scans, cosmetics, the music pack index) allocates, and a heap block placed there moved the library
@@ -271,7 +276,7 @@ std::filesystem::path g_loaded_game_path;
 mac_elf::Image g_mac_image;
 std::jmp_buf g_mac_run_boundary;
 bool g_mac_running = false;
-std::string g_dll = (mac_host::resources() / "melee_game.so").string();
+std::string g_dll = mac_host::game_library().string();
 #else
 #ifdef _WIN32
 // The compatibility build (melee_source_compat.exe) loads its own SSE2 game library, as on Linux.
@@ -755,6 +760,11 @@ void compute_pack_skin_verdicts(const std::unordered_map<std::string, int32_t>& 
                      : textures ? host::cosmetics::file_textures_only(clean, pack, &detail)
                      : select ? skins::select_screen_models_kept(clean, pack, &detail)
                              : skins::music_is_valid(pack, &detail);
+      // Sheik exports can match all 58 rest transforms yet differ in how
+      // joints inherit animation scale. As with individual skins, animate the
+      // retail skeleton and let the visual-only path below draw the costume.
+      if (costume && verdict.served && verdict.path.compare(0, 4, "PlSk") == 0)
+        verdict.served = false;
       verdict.reason = select ? detail : host::cosmetics::online_reason_short(detail);
       // A fighter's file whose changes include its move sounds (Bee 11-27: Falcon's knee with another hit
       // sound): online the disc's own file with only the pack's sounds taken (cosmetic_mods.h
@@ -1898,6 +1908,7 @@ void h_poll() {
 }
 
 static int (*g_update_ranked_busy)() = nullptr;
+static int (*g_blast_map)(MuBlastMap*) = nullptr;
 static void (*g_look_snapshot)(MuLookSnapshot*) = nullptr;
 static void (*g_look_items)(MuLookItems*) = nullptr;
 static void (*g_look_extras)(MuLookExtras*) = nullptr;
@@ -1975,6 +1986,10 @@ void native_retrace() {
   } else g_game.fire_alarms(host::cpu->tb);
   g_game.retrace();
   publish_redesigned_ui_feeds();
+  if (blast_map::enabled.load(std::memory_order_relaxed)) {
+    std::lock_guard<std::mutex> guard(blast_map::lock);
+    blast_map::visible = g_blast_map && g_blast_map(&blast_map::frame);
+  }
   if (g_look_snapshot && lab::active()) {
     MuLookSnapshot snapshot{};
     g_look_snapshot(&snapshot);
@@ -2464,7 +2479,9 @@ void begin_native_savestates(int slots = slippi::ROLLBACK_MAX_FRAMES) {   // a r
       if (!end || *end != '-') break;
       const unsigned long long hi = std::strtoull(end + 1, &end, 16);
       if (hi > lo) {
-        exclusions.push_back(MuStateRegion{(void*)(uintptr_t)lo, (uint32_t)(hi - lo)});
+        // Console addresses (below 4 GB) name the same memory on every build.
+        const uintptr_t high = lo >> 32 ? 0 : host::kGuestHigh;
+        exclusions.push_back(MuStateRegion{(void*)(uintptr_t)(high | lo), (uint32_t)(hi - lo)});
         host::log("online: snapshot test exclusion %08llX-%08llX", lo, hi);
       }
       p = end;
@@ -6251,7 +6268,12 @@ void h_replay_finished() {
     h_replay_event(0x39, g_replay_game_end.data(), (uint32_t)g_replay_game_end.size());
   write_replay_recording();
   host::set_replay_viewing(false);   // played to its end: the launcher may start the next queued replay
+#ifndef __APPLE__
   render_dump::finish();   // slp2mp4: framedump0.avi complete (its index and counts) before the game exits
+#else
+  // On Mac the render thread can still have queued frames. Shutdown closes
+  // the AVI after the backend has written its last frame (main.cpp).
+#endif
   host::request_exit(0);
 }
 #endif
@@ -6327,6 +6349,18 @@ MuHostApi make_host() {
   h.native_draw_identity = h_native_draw_identity;
   h.mod_flags = h_mod_flags;
   h.slippi_command = h_slippi_command;
+#if defined(__APPLE__) && defined(__aarch64__)
+  // The arm64 game is built for Linux, whose callers leave the upper bits of a uint8_t argument
+  // undefined; Apple's callees assume the caller cleared them. These two take a uint8_t from the game,
+  // so the table points at twins that read the whole register and narrow it themselves.
+  h.replay_event = reinterpret_cast<decltype(h.replay_event)>(+[](uint32_t command, const uint8_t* payload, uint32_t size) {
+    h_replay_event((uint8_t)command, payload, size);
+  });
+  h.slippi_command = reinterpret_cast<decltype(h.slippi_command)>(+[](uint32_t command, const uint8_t* payload, uint32_t payload_size,
+                                                                        uint8_t* response, uint32_t response_capacity, uint32_t* response_size) {
+    return h_slippi_command((uint8_t)command, payload, payload_size, response, response_capacity, response_size);
+  });
+#endif
   h.resim_phase = h_resim_phase;
   h.online_test_match = h_online_test_match;
   h.game_options2 = h_game_options2;
@@ -6383,6 +6417,24 @@ struct sigaction g_previous_crash_action[32];
 void on_game_signal(int sig, siginfo_t* si, void* uc_void) {
   const ucontext_t* uc = static_cast<const ucontext_t*>(uc_void);
   const uint64_t base = GAME_IMAGE_BASE, end = base + host::game_image_size;
+#if defined(__APPLE__) && defined(__aarch64__)
+  // A console address that lost its 1<<40 on the way (arm64_address_repair.h): put it back, go on,
+  // and name the site once so it gets fixed in the source.
+  static const bool repair_on = [] { const char* v = std::getenv("MELEE_ARM64_ADDRESS_REPAIR"); return !v || std::strcmp(v, "0") != 0; }();
+  if (repair_on && (sig == SIGSEGV || sig == SIGBUS) && si) {
+    bool first = false;
+    const int r = mac_arm64::repair_truncated_address(static_cast<ucontext_t*>(uc_void), base, end, (uint64_t)si->si_addr, &first);
+    if (r >= 0) {
+      if (first) {
+        const uint64_t pc = mac_or_linux_rip(uc), lr = (uint64_t)__darwin_arm_thread_state64_get_lr(uc->uc_mcontext->__ss);
+        if (pc >= base && pc < end) host::log("arm64 address repair: melee_game.so+0x%llX x%d %p", (unsigned long long)(pc - base), r, si->si_addr);
+        else host::log("arm64 address repair: host pc %p lr %p%s+0x%llX x%d %p", (void*)pc, (void*)lr,
+                       lr >= base && lr < end ? " melee_game.so" : "", (unsigned long long)(lr >= base && lr < end ? lr - base : 0), r, si->si_addr);
+      }
+      return;
+    }
+  }
+#endif
 #ifdef __APPLE__
   const uint64_t rip = uc ? mac_or_linux_rip(uc) : 0;
 #else
@@ -6399,6 +6451,11 @@ void on_game_signal(int sig, siginfo_t* si, void* uc_void) {
     // The game's frames on its stack (GCC keeps frame pointers out, so this is the return addresses
     // that point into the game, as the Windows leaf fallback reads them).
     const uint64_t* sp = (const uint64_t*)uc->uc_mcontext.gregs[REG_RSP];
+#elif defined(__aarch64__)
+    // A leaf's caller is in the link register, not yet on the stack.
+    const uint64_t lr = (uint64_t)__darwin_arm_thread_state64_get_lr(uc->uc_mcontext->__ss);
+    if (lr > base && lr < end) host::log("  lr: melee_game.so+0x%llX", (unsigned long long)(lr - 1 - base));
+    const uint64_t* sp = (const uint64_t*)__darwin_arm_thread_state64_get_sp(uc->uc_mcontext->__ss);
 #else
     const uint64_t* sp = (const uint64_t*)uc->uc_mcontext->__ss.__rsp;
 #endif
@@ -7415,6 +7472,7 @@ int run(void (*shutdown)(int)) {
 #endif
 #endif
   g_update_ranked_busy = (int (*)())game_proc("mu_update_ranked_busy_v1");
+  g_blast_map = (int (*)(MuBlastMap*))game_proc("mu_blast_map_v1");
   g_look_snapshot = (void (*)(MuLookSnapshot*))game_proc("mu_look_snapshot_v1");
   g_look_items = (void (*)(MuLookItems*))game_proc("mu_look_items_v1");
   g_look_extras = (void (*)(MuLookExtras*))game_proc("mu_look_extras_v1");

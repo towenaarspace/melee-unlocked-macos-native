@@ -8,6 +8,7 @@ namespace core::internal {
 struct LaunchBuild { std::string version, library; };
 LaunchBuild launch_build(const std::string& exe);
 extern std::string g_dir;
+std::string release_dir();   // the release's read-only files (the Mac bundle's Resources)
 extern bool g_restart_self;
 extern std::string g_iso;
 void status(const std::string& text);
@@ -40,6 +41,10 @@ void lobby_start_sign_in();
 int lobby_sign_in_state(std::string* text);   // 0 off, 1 starting, 2 waiting (text: the code), 3 signed in, 4 failed (text: why)
 void lobby_sign_out();
 void yglobby_settings();   // "Mods: none active" / "Mod (1) active: ACE"
+// lunar_core.cpp: Lunar Melee uploads
+void lunar_init();
+void lunar_tick();
+void lunar_shutdown();
 // lobby_core.cpp
 void lobby_tick();       // the peer lobby's tick and the matches it accepted
 void lobby_shutdown();

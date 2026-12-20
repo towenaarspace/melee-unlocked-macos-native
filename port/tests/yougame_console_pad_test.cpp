@@ -6,6 +6,9 @@
 #include <cstdlib>
 #include <cstring>
 extern "C" {
+#ifdef __APPLE__
+int GetRumbleSettingOfPort(int) { return 1; }
+#endif
 int mu_online_motor_port(s32 port, u32) { return port; }
 int mu_lobby_css(void) { return 0; }   // the Friends lobby select (shim/mu_slippi_menu.c): never here
 void mu_lobby_pads(PADStatus*) {}

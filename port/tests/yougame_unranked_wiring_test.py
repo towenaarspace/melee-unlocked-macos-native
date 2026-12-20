@@ -74,7 +74,7 @@ using ssize_t=long;
 #endif
 enum { MU_SLP_STATE_CSS, MU_SLP_STATE_GAME_SETUP, MU_SLP_STATE_RESULTS, MU_SLP_MODE_RANKED=0,
 MU_SLP_MODE_UNRANKED=1, MU_SLP_MODE_DIRECT=2, MU_SLP_MODE_TEAMS=3, MU_SLP_MODE_PARTY=4, MU_SLP_MM_CONNECTION_SUCCESS=4,
-MU_SETUP_NEXT_GAME=1, MU_SETUP_TIEBREAK=2, MU_SETUP_SET_OVER=3,
+MU_SETUP_NEXT_GAME=1, MU_SETUP_TIEBREAK=2, MU_SETUP_SET_OVER=3, MU_SETUP_SET_ABORTED=4,
 MU_YG_PRACTICE_WIN=1, MU_YG_PRACTICE_LOSS=2, MU_SLP_WINNER_LOST=0,
 gmVsMode_State_Results=0,gmVsMode_State_SuddenDeath=0,GM_MAX_PLAYERS=4,Gm_PKind_NA=3 };
 struct GameModeState {};
@@ -87,7 +87,8 @@ struct MuRankedSet { int score[2]={2,1}; } set;
 static unsigned seed; unsigned* HSD_RandSeedPtr=&seed;
 int checks=0,next_state=-1,cleanup=0,end_mode=-1,practice_action=-1,finish_result=MU_SETUP_SET_OVER;
 bool cpu=false, show_online_results=false, leaving=false;
-struct { bool major=false; } lobby;
+struct { bool major=false; int set_games=0; } lobby;   // set_games: a Friends room's set
+void OSReport(const char*,...) {}
 int mu_online_results() { return show_online_results; }
 #define CHECK(x) do { ++checks; if(!(x)) { std::fprintf(stderr,"line %d: %s\n",__LINE__,#x);std::abort(); } } while(0)
 void gmVsMelee_ExitVs(GameModeState*,int,int) {}

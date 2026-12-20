@@ -92,6 +92,10 @@ void choose_disc(const std::string& picked);
 namespace look {
 uint32_t skin_color();                    // 0xRRGGBB: skincolor=, or the default (Melee blue; the beta's colour with lobbybeta)
 void set_skin_color(uint32_t rgb);        // saves skincolor=
+#ifdef __APPLE__
+bool has_skin_color();
+void reset_skin_color();                  // use the default across lobby changes
+#endif
 struct Size { int w = 0, h = 0; };
 Size skin_size();                         // skinsize= at 96 dpi, or 1264x711
 void set_skin_size(int w, int h);         // saves; ignored outside Windows' limits (948x420 to 8000x5000)
@@ -226,6 +230,26 @@ bool rendering_video();        // the replay is still being played into the work
 void cancel_video_export();    // stop that game; the export ends as cancelled
 std::string video_folder();
 }  // namespace replays
+
+// Lunar Melee (lunarmelee.com) uploads (lunar_core.cpp, over port/app/lunar_upload.h): with auto-upload on (off by
+// default; launcher.ini lunarupload=1 turns it on) each match finished from then on goes to Lunar; earlier replays only
+// when the player picks one. With it off, upload() sends one replay the player picked. Nothing is sent until
+// the player gives their own upload key (made on their lunarmelee.com Account page, User/lunar-upload-key.txt).
+namespace lunar {
+enum class State { None, Queued, Uploading, Sent, InLunar, Rejected, Failed };
+bool auto_upload();
+void set_auto_upload(bool on);             // saves
+bool upload(const std::string& path);     // first in the queue; false when it is already in Lunar or queued
+State state(const std::string& path);
+std::string reason(const std::string& path);   // why Lunar refused it
+std::string status();                     // one line for the Replays page
+bool busy();
+bool has_key();                           // a key is set and Lunar has not refused it
+bool key_refused();                       // Lunar answered 401 to the key
+bool paused();                            // Lunar refused the uploads (403, 404, ...): waiting, or an upload by hand
+bool set_key(const std::string& text);    // pasted text; empty removes the key. False: it is not an upload key
+const char* key_page();                   // where the player makes a key
+}  // namespace lunar
 
 namespace crash {
 bool sending();
@@ -413,6 +437,8 @@ struct Player {
   int main = -1, rating = -1, build = 0, link = 0;
   bool in_match = false, friend_ = false, you = false, hidden = false;
   std::string tag;   // "DEV" beside Melee Unlocked's developer account, else empty
+  int tag_look = 0;            // its look (port/app/launcher_tag_look.h: the Windows animations), 0 none
+  uint32_t tag_name = 0;       // the holder's name colour (0xRRGGBB), 0 the usual
   bool party_locked = false;   // their room needs a password (1.0.72): "In a party (password)"
   bool wii = false;            // on Melee for the Wii (1.0.73): tag is "Wii", drawn as a Wii channel plate
 };
@@ -440,6 +466,20 @@ struct Data {
 // 0 loading, 1 answering, 2 not opened to the launcher yet, 3 not reachable.
 int source();
 Data current();
+#ifdef __APPLE__
+// Read the Windows launcher's existing ladder, results and friend snapshot.
+// This accessor neither starts a request nor changes the shared lobby state.
+struct LobbyPages {
+  struct Result { std::string at, result; int rating, change; };
+  struct Standing { std::string name, user; int place, rating, wins, matches; };
+  std::vector<Player> friends, offline;
+  std::vector<Result> results;
+  std::vector<Standing> leaders;
+};
+LobbyPages lobby_pages();
+// Resolve the currently shareable code only after a deliberate Copy action.
+std::string room_share_code();
+#endif
 // The Windows status line for a missing list ("public rooms", "live games"): "Loading public rooms from YouGame..."
 std::string status_line(const std::string& what);
 void set_view(bool on_screen);   // a lobby view is on screen: the worker asks YouGame while it is (and wakes the tick)
@@ -483,24 +523,35 @@ void dm_open(const Player& p);
 void dm_close(const std::string& user);
 void dm_toggle(const std::string& user);
 void dm_send(const std::string& user, const std::string& text);
-struct PublicLine { std::string id, name, body, sender; long long at = 0; bool mine = false; int main = -1; };
-struct PublicChat { std::vector<PublicLine> lines; std::string note; bool signed_in = false, loaded = false; };
+// Reactions, edits and replies are the Windows chat's (world keys, launcher_yglobby reactions / edited_body / reply_parent).
+struct Reaction { std::string emoji; std::vector<std::string> users; bool mine = false; };
+struct PublicLine { std::string id, name, body, sender; long long at = 0; bool mine = false; int main = -1;
+                    bool edited = false; std::string reply_to; std::vector<Reaction> reactions; };
+struct PublicChat { std::vector<PublicLine> lines; std::string note; bool signed_in = false, loaded = false, more = false; };
 PublicChat public_chat();
-void public_chat_send(const std::string& text);
+void public_chat_send(const std::string& text, const std::string& reply_to = std::string());
+void public_chat_more();                                   // the next older page, in the background
+void public_chat_delete(const std::string& id);            // your own line (YouGame allows it within a minute)
+void edit_message(const std::string& id, const std::string& body);
+void toggle_reaction(const std::string& id, const std::string& emoji);
 // The Beta lobby's party (launcher_skin_beta.inl beta_party): the game's room while the game holds one, else the
 // launcher's own YouGame room (launcher_room.cpp). Invites wait as "Invited" for ten minutes or until that player is in.
 struct PartyMember { std::string name; bool ready = false; };
 struct PartyInvite { std::string user, name; int seconds_left = 0; };
+struct PartyLine { std::string name, body; long long at_ms = 0; bool mine = false; };   // the party's own chat (Windows' Party tab)
 struct Party {
   bool active = false, hosting = false, can_start = false, starting = false, in_match = false;
   int capacity = 6;
   std::string code, host;
   std::vector<PartyMember> members;
   std::vector<PartyInvite> invited;
+  bool chat_open = false;            // the party has a chat now (a connected room)
+  std::vector<PartyLine> chat;
 };
 Party party();
 void party_invite(const Player& p);   // their chat gets the party invite with a Join button; says what happened
 void party_leave();
+bool party_chat_send(const std::string& text);   // false: no party chat now, or sent too fast
 void party_start();                   // the leader's Create room: everyone's game opens into one room
 void party_join(const Player& p);     // Join their party
 std::string invite_code_in(const std::string& text);   // a chat line's party code ("(party code X)"), else empty

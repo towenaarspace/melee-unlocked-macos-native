@@ -46,3 +46,7 @@ if(NOT WIN32)
   add_test(NAME port_yougame_relay_virtual COMMAND port_yougame_controller_relay_test virtual)
   add_test(NAME port_yougame_relay_ps_fixture COMMAND port_yougame_controller_relay_test ps-fixture)
 endif()
+
+if(APPLE)
+  target_include_directories(port_dolphin_profile_test PRIVATE "${PROJECT_SOURCE_DIR}/port/linux/compat")
+endif()

@@ -634,6 +634,10 @@ static int mu_lobby_partner_want(void) { return want_v; }
 #ifndef HSD_PAD_START
 #define HSD_PAD_START 0x1000
 #endif
+void sb_online_doubles_input(unsigned int trigger, int idle) { (void)trigger; (void)idle; }
+const char* sb_online_doubles_line(void) { return ""; }
+static int mu_lobby_menu_door(void) { return -1; }
+static struct { unsigned trigger; } HSD_PadCopyStatus[6];
 static int gm_801677F0(void) { return 0; }
 static int mu_host_button_label(int port, unsigned mask, char* out, int n) { (void) port; (void) mask; (void) out; (void) n; return 0; }
 /* sislib: one text, each subtext's place, size, colour and words. */

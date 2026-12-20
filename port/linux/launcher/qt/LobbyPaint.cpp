@@ -6,6 +6,9 @@
 #include "MeleeText.h"
 #include "Theme.h"
 #include "pages/ReplaysPage.h"
+#ifdef __APPLE__
+#include "../../../mac/launcher/qt_lobby.h"
+#endif
 
 #include <QPainter>
 #include <QPainterPath>
@@ -16,6 +19,8 @@
 #include <cmath>
 
 #include "launcher_yglobby_badges.inc"
+#include "launcher_tag_look.h"
+#include <QDateTime>
 
 namespace skin {
 using namespace theme;
@@ -35,6 +40,15 @@ void mt(QPainter& p, const QString& s, double x, double y, double n, const QColo
   melee_text::draw(p, s, x, y, n, c, maxw);
 }
 double mw(const QString& s, double n) { return melee_text::width(s, n); }
+#ifdef __APPLE__
+using melee_text::draw_literal;
+using melee_text::literal_width;
+#else
+void draw_literal(QPainter& p, const QString& s, double x, double y, double n, const QColor& c, double maxw = 0) {
+  mt(p, s, x, y, n, c, maxw);
+}
+double literal_width(const QString& s, double n) { return mw(s, n); }
+#endif
 
 QImage badge_image(int tier) {
   static QImage cache[kBadgeCount];
@@ -44,6 +58,96 @@ QImage badge_image(int tier) {
   return cache[tier];
 }
 }  // namespace
+// A name tag in its Windows look (launcher_yglobby.cpp draw_tag, launcher_tag_look.h), moving with the clock.
+namespace { bool g_tag_shown = false; }
+namespace {
+QColor rgb(uint32_t v, int a = 255) { return QColor((v >> 16) & 255, (v >> 8) & 255, v & 255, a); }
+QLinearGradient band(const uint32_t* cols, int n, double x, double w, double t, double period) {
+  const double span = w * 2, shift = std::fmod(t / period, 1.0) * span;
+  QLinearGradient g(x - shift, 0, x - shift + span, 0);
+  for (int i = 0; i < n; ++i) g.setColorAt((double)i / (n - 1), rgb(cols[i]));
+  g.setSpread(QGradient::RepeatSpread);
+  return g;
+}
+}  // namespace
+void draw_tag(QPainter& p, const QRectF& r, int style, const QString& word, const QFont& f, const QColor& bg) {
+  namespace tl = launcher::tag_look;
+  g_tag_shown = true;
+  const double t = double(QDateTime::currentMSecsSinceEpoch() % 3600000) / 1000.0;
+  const double x = r.x(), y = r.y(), w = r.width(), h = r.height();
+  const double rad = style == tl::RAINBOW_CAPSULE ? h / 2 : h * 0.29, edge = std::max(1.0, h / 9.5);
+  QPainterPath outer; outer.addRoundedRect(r, rad, rad);
+  QPainterPath ring; ring.addRoundedRect(r.adjusted(edge / 2, edge / 2, -edge / 2, -edge / 2), std::max(0.0, rad - edge / 2), std::max(0.0, rad - edge / 2));
+  p.save();
+  p.setRenderHint(QPainter::Antialiasing);
+  p.setPen(Qt::NoPen);
+  QBrush text(rgb(tl::ink(style)));
+  auto sweep = [&](double ph, int alpha, double width) {   // a white light crossing the tag
+    const double bw = w * width, bx = x - w * 0.6 + ph * w * 1.9;
+    QLinearGradient s(bx, 0, bx + bw, 0);
+    s.setColorAt(0, QColor(255, 255, 255, 0)); s.setColorAt(0.5, QColor(255, 255, 255, alpha)); s.setColorAt(1, QColor(255, 255, 255, 0));
+    p.save(); p.setClipPath(outer); p.fillRect(QRectF(bx, y, bw, h), s); p.restore();
+  };
+  switch (style) {
+    case tl::RAINBOW_TEXT: text = QBrush(band(tl::kRainbow, 8, x, w, t, 3.0)); break;
+    case tl::RAINBOW_OUTLINE: case tl::RAINBOW_CAPSULE:
+      p.setPen(QPen(QBrush(band(tl::kRainbow, 8, x, w, t, 3.0)), edge)); p.setBrush(Qt::NoBrush); p.drawPath(ring); break;
+    case tl::PURPLE_RAINBOW_GEAR: {
+      uint32_t cols[8]; bool shine = false; double at = 0;
+      tl::gear_colours(t, cols, &shine, &at);
+      p.fillPath(outer, band(cols, 8, x, w, t, 4.0));
+      if (shine) sweep(at, 150, 0.4);
+      const double gs = h * 0.78 * 0.86, gx = x + h * 0.48, gy = y + h * 0.5;   // the gear, one turn every 2.4 s
+      p.save(); p.translate(gx, gy); p.rotate(std::fmod(t / 2.4 * 360.0, 360.0));
+      theme::icon(p, theme::I_GEAR, -gs / 2, -gs / 2, gs, rgb(0x1B1424)); p.restore();
+      break;
+    }
+    case tl::SHINE: {
+      p.fillPath(outer, rgb(tl::mix((uint32_t)bg.rgb() & 0xFFFFFF, 0x9363D6, 0.32)));
+      const double ph = std::fmod(t / 2.6, 1.0);
+      if (ph > 0.6) sweep((ph - 0.6) / 0.4, 140, 0.4);
+      break;
+    }
+    case tl::RAINBOW_SOFT: p.fillPath(outer, band(tl::kRainbow, 8, x, w, t, 6.0)); p.fillPath(outer, QColor(bg.red(), bg.green(), bg.blue(), 38)); break;
+    case tl::PURPLE_PINK: p.fillPath(outer, band(tl::kPurplePink, 3, x, w, t, 4.0)); break;
+    case tl::HEART_PURPLE: {
+      p.fillPath(outer, band(tl::kHers, 8, x, w, t, 5.0));
+      const double hs = h * 0.42 * tl::heart_scale(t), cx = x + h * 0.48, cy = y + h * 0.53;
+      QPainterPath heart; heart.moveTo(cx, cy + hs * 0.55);
+      heart.cubicTo(cx - hs * 0.9, cy - hs * 0.05, cx - hs * 0.55, cy - hs * 0.75, cx, cy - hs * 0.30);
+      heart.cubicTo(cx + hs * 0.55, cy - hs * 0.75, cx + hs * 0.9, cy - hs * 0.05, cx, cy + hs * 0.55);
+      p.fillPath(heart, rgb(0xFF8FD0));
+      break;
+    }
+    case tl::RED_SHINE: {
+      QLinearGradient g(0, y, 0, y + h); g.setColorAt(0, rgb(0xFF5A5F)); g.setColorAt(1, rgb(0xB81E25)); p.fillPath(outer, g);
+      const double sx = x - h + std::fmod(t * 0.6, 1.6) / 1.6 * (w + 2 * h);
+      QPainterPath glint; glint.moveTo(sx, y + h); glint.lineTo(sx + h * 0.5, y); glint.lineTo(sx + h * 1.2, y); glint.lineTo(sx + h * 0.7, y + h); glint.closeSubpath();
+      p.save(); p.setClipPath(outer); p.fillPath(glint, QColor(255, 255, 255, 110)); p.restore();
+      break;
+    }
+    case tl::WII: {
+      QLinearGradient g(0, y, 0, y + h); g.setColorAt(0, rgb(0xFFFFFF)); g.setColorAt(1, rgb(0xDDE2E6)); p.fillPath(outer, g);
+      p.setPen(QPen(rgb(0x34BEED), edge)); p.setBrush(Qt::NoBrush); p.drawPath(ring);
+      break;
+    }
+    case tl::RED: { QLinearGradient g(0, y, 0, y + h); g.setColorAt(0, rgb(0xF0484B)); g.setColorAt(1, rgb(0xC8262C)); p.fillPath(outer, g); break; }
+    case tl::SPIN_BORDER: default: {   // a turning purple / pink / blue edge
+      QConicalGradient g(r.center(), std::fmod(t * 120.0, 360.0));
+      g.setColorAt(0, rgb(0x9363D6)); g.setColorAt(0.35, rgb(0xFF8FD0)); g.setColorAt(0.7, rgb(0x5BC0FF)); g.setColorAt(1, rgb(0x9363D6));
+      p.setPen(QPen(QBrush(g), edge)); p.setBrush(Qt::NoBrush); p.drawPath(ring);
+      break;
+    }
+  }
+  const double lead = tl::lead(style, h);
+  p.setPen(QPen(text, 1)); p.setFont(f);
+  p.drawText(QRectF(x + lead, y + h * 0.04, w - lead, h), Qt::AlignCenter, word);
+  p.restore();
+}
+double tag_width(int style, const QString& word, const QFont& f, double h) {
+  return text_width(f, word) + 10 + launcher::tag_look::lead(style, h);
+}
+bool take_tag_shown() { const bool s = g_tag_shown; g_tag_shown = false; return s; }
 
 // The rank badge (launcher_yglobby.cpp badge()): the baked art, or a dashed ring with a ? when unranked.
 void tier_badge(QPainter& p, int tier, double x, double y, double px) {
@@ -110,6 +214,14 @@ void outline_button(Paint& c, double x, double y, double w, double h, const QStr
   line_box(p, x, y, w, h, 6, accent ? P.accent : P.line_strong);
   const QColor col = accent ? P.accent : P.text;
   const QFont f13 = font(Face::F13);
+#ifdef __APPLE__
+  // Prefer a complete action label to the optional eye on narrow rows.
+  if (text_width(f13, label) + 19 > w - 6) eye = false;
+  if (text_width(f13, label) > w - 6) {
+    melee_text::draw(p, label, x + 3, y + (h - 14) / 2, 18, col, w - 6, 0, Qt::AlignHCenter);
+    return;
+  }
+#endif
   const double tw = text_width(f13, label), cw = (eye ? 19 : 0) + tw, cx = x + (w - cw) / 2;
   if (eye) icon(p, I_EYE, cx, y + (h - 14) / 2, 14, col);
   tx(p, label, cx + (eye ? 19 : 0), y + (h - 17) / 2, f13, col);
@@ -229,7 +341,7 @@ void paint_play_lobby(Paint& c, const State& s, double bottom, QRectF* code_box,
     if (r.members.empty())
       for (int k = 0; k < std::max(1, r.players) && ix <= 340; ++k, ix += 24)
         avatar(p, -1, ix, y + 15.5, 22, k == 0 ? bare(r.host.empty() ? r.name : r.host) : QString());
-    mt(p, bare(r.name), 365, y + 10.8, 19, QColor(240, 240, 240), 380);
+    draw_literal(p, bare(r.name), 365, y + 10.8, 19, QColor(240, 240, 240), 380);
     double sx = 365;
     const double sy = y + 29.6;
     sx += tx(p, r.host.empty() ? q(r.code) : bare(r.host), sx, sy, f12, P.dim);
@@ -246,6 +358,10 @@ void paint_play_lobby(Paint& c, const State& s, double bottom, QRectF* code_box,
     }
     tx(p, QStringLiteral("%1/%2").arg(r.players).arg(r.size), 759, y + 18, f13, P.text2, 32, Qt::AlignRight);
     tx(p, r.in_game ? QStringLiteral("In game") : QStringLiteral("Waiting"), 803, y + 18, f13, r.in_game ? kAmber : kOk);
+#ifdef __APPLE__
+    if (!r.supported) tx(p, QStringLiteral("Unsupported"), 876, y + 18, f12, P.dim, 78, Qt::AlignHCenter);
+    else
+#endif
     if (r.in_game) outline_button(c, 883, y + 11.5, 64, 30, QStringLiteral("Watch"), false, true, A_ROOM, i);
     else if (r.players >= r.size) {
       line_box(p, 883, y + 11.5, 64, 30, 6, P.line_strong);
@@ -263,9 +379,15 @@ void paint_spectate(Paint& c, const State& s, double bottom) {
   const QFont f12 = font(Face::F12), f13 = font(Face::F13);
   if (!d.live.empty()) {
     const double tx0 = 244 + mw(QStringLiteral("Spectate"), 46) + 14;
+#ifdef __APPLE__
+    if (tx0 < 457) {
+#endif
     dot(p, tx0 + 3.5, 45, 7, kLiveRed);
     tx(p, QStringLiteral("%1 %2").arg(d.live.size()).arg(d.live.size() == 1 ? QStringLiteral("live match") : QStringLiteral("live matches")),
        tx0 + 13, 36.5, f13, P.text2);
+#ifdef __APPLE__
+    }
+#endif
   }
   if (!d.known || d.live.empty()) {
     tx_wrap(p, d.known ? QStringLiteral("No friends' matches are available to watch right now.") : lobby_status("matches being played"),
@@ -286,16 +408,36 @@ void paint_spectate(Paint& c, const State& s, double bottom) {
   {
     auto side_w = [&](const std::vector<core::yglobby::Side>& v) {
       double w = 0;
-      for (const auto& x : v) w += (w ? 8 : 0) + 52 + 8 + mw(bare(x.name), 21);
+      for (const auto& x : v) w += (w ? 8 : 0) + 52 + 8 + literal_width(bare(x.name), 21);
       return w;
     };
     const bool two = !top.a.empty() && !top.b.empty();
     const double vsw = mw(QStringLiteral("vs"), 26), total = side_w(top.a) + (two ? 52 + vsw : 0) + side_w(top.b);
+#ifdef __APPLE__
+    if (total > 670) {
+      auto team = [&](const auto& players, double x) {
+        if (players.empty()) return;
+        const double slot = std::min(32., 64. / players.size());
+        double y = 156 - slot * players.size() / 2;
+        for (const auto& member : players) {
+          avatar(p, member.main, x, y, slot - 2, bare(member.name));
+          draw_literal(p, bare(member.name), x + slot + 5, y + 3, std::min(21., slot - 3), Qt::white, 254);
+          y += slot;
+        }
+      };
+      team(top.a, 268);
+      if (two) mt(p, QStringLiteral("vs"), 604 - vsw / 2, 146, 26, P.dim);
+      team(top.b, 640);
+    } else {
+#endif
     double x = 604 - total / 2;
     const double cy = 156;
-    for (const auto& x2 : top.a) { avatar(p, x2.main, x, cy - 26, 52); x += 60; mt(p, bare(x2.name), x, cy - 8.2, 21, Qt::white); x += mw(bare(x2.name), 21) + 8; }
+    for (const auto& x2 : top.a) { avatar(p, x2.main, x, cy - 26, 52); x += 60; draw_literal(p, bare(x2.name), x, cy - 8.2, 21, Qt::white); x += literal_width(bare(x2.name), 21) + 8; }
     if (two) { x += 18; mt(p, QStringLiteral("vs"), x, cy - 10.1, 26, P.dim); x += vsw + 26; }
-    for (const auto& x2 : top.b) { mt(p, bare(x2.name), x, cy - 8.2, 21, Qt::white); x += mw(bare(x2.name), 21) + 8; avatar(p, x2.main, x, cy - 26, 52); x += 60; }
+    for (const auto& x2 : top.b) { draw_literal(p, bare(x2.name), x, cy - 8.2, 21, Qt::white); x += literal_width(bare(x2.name), 21) + 8; avatar(p, x2.main, x, cy - 26, 52); x += 60; }
+#ifdef __APPLE__
+    }
+#endif
   }
   frame_button(c, 494, 194, 220, 32, QStringLiteral("Watch"), 21, A_WATCH_LIVE, 0);
   if (d.live.size() == 1) return;
@@ -314,8 +456,8 @@ void paint_spectate(Paint& c, const State& s, double bottom) {
       for (const auto& x2 : v) {
         if (x > 600) return;
         avatar(p, x2.main, x, y + 15, 24, bare(x2.name));
-        mt(p, bare(x2.name), x + 30, y + 19.1, 19, QColor(240, 240, 240), std::min(140.0, 630 - x));
-        x += 30 + std::min(140.0, mw(bare(x2.name), 19)) + 10;
+        draw_literal(p, bare(x2.name), x + 30, y + 19.1, 19, QColor(240, 240, 240), std::min(140.0, 630 - x));
+        x += 30 + std::min(140.0, literal_width(bare(x2.name), 19)) + 10;
       }
     };
     side(m.a);
@@ -335,7 +477,7 @@ void paint_rail_list(Paint& c, const State& s, double x0, double top) {
   const Data& d = s.lobby;
   const QFont f11b = font(Face::F11b), f12 = font(Face::F12), f13 = font(Face::F13);
   double y = top;
-  const double bottom = c.H;
+  const double bottom = c.H - s.rail_chat_h;   // the chat tabs in the rail stand below the list
   if (!d.known || d.players.empty()) {
     const QRectF r(x0 + 8, y + 60, 231, 80);
     const QString msg = !d.known ? lobby_status("who's online") : !d.players_known ? QStringLiteral("Sign in to see who's online.")
@@ -344,8 +486,15 @@ void paint_rail_list(Paint& c, const State& s, double x0, double top) {
     tx_wrap(p, msg, r, f13, P.dim);
     return;
   }
+#ifdef __APPLE__
+  const QString filter = s.search.trimmed();
+  auto matches = [&](const Player& pl) {
+    return filter.isEmpty() || q(pl.name).contains(filter, Qt::CaseInsensitive) || q(pl.code).contains(filter, Qt::CaseInsensitive);
+  };
+#else
   const QString filter = s.search.toLower();
   auto matches = [&](const Player& pl) { return filter.isEmpty() || bare(pl.name).toLower().contains(filter); };
+#endif
   int friends = 0, others = 0;
   for (const auto& pl : d.players) if (matches(pl)) (pl.friend_ ? friends : others)++;
   if (s.rail_tab == 1) others = 0;
@@ -389,26 +538,14 @@ void paint_rail_list(Paint& c, const State& s, double x0, double top) {
     {
       const QString shown = pl.you ? bare(pl.name) + QStringLiteral(" (you)") : bare(pl.name);
       const QString tag = q(pl.tag);
-      const double tw = tag.isEmpty() ? 0 : text_width(f11b, tag) + 10;
+      const double tw = tag.isEmpty() ? 0 : text_width(f11b, tag) + 10 + launcher::tag_look::lead(pl.tag_look, 14);
       const double room = x0 + 177 - nx - (tag.isEmpty() ? 0 : tw + 5);
-      mt(p, shown, nx, ty, 17, QColor(240, 240, 240), room);
+      draw_literal(p, shown, nx, ty, 17, pl.tag_name ? QColor((pl.tag_name >> 16) & 255, (pl.tag_name >> 8) & 255, pl.tag_name & 255) : QColor(240, 240, 240), room);
       if (!tag.isEmpty()) {   // the tag after the name (the Windows look's colours are animated; Qt shows it plainly)
-        const double px = nx + std::min(mw(shown, 17), room) + 5, py = ty + (17 * 0.78 - 14) / 2;
-        const bool wii = pl.wii && pl.tag == "Wii";
-        if (wii) {   // Windows' TAG_WII (1.0.73): the Wii menu's white channel plate, its light blue edge, grey letters
-          QLinearGradient plate(0, py, 0, py + 14);
-          plate.setColorAt(0, QColor(0xFF, 0xFF, 0xFF));
-          plate.setColorAt(1, QColor(0xDD, 0xE2, 0xE6));
-          p.save();
-          p.setRenderHint(QPainter::Antialiasing);
-          p.setPen(QPen(QColor(0x34, 0xBE, 0xED), 1.2));
-          p.setBrush(plate);
-          p.drawRoundedRect(QRectF(px + 0.6, py + 0.6, tw - 1.2, 12.8), 6.4, 6.4);
-          p.restore();
-        } else {
-          fill_box(p, px, py, tw, 14, 7, QColor(0x9F, 0x71, 0xF1));
-        }
-        tx(p, tag, px, py - 0.5, f11b, wii ? QColor(0x8A, 0x8F, 0x94) : QColor(Qt::white), tw, Qt::AlignHCenter);
+        const double px = nx + std::min(literal_width(shown, 17), room) + 5, py = ty + (17 * 0.78 - 14) / 2;
+        // the Windows look (owner 12-17: "DEV tags animated the same way"); a plain Wii tag without a look of its own
+        draw_tag(p, QRectF(px, py, tw, 14), pl.tag_look ? pl.tag_look : (pl.wii ? launcher::tag_look::WII : launcher::tag_look::SPIN_BORDER),
+                 tag, f11b, P.shell);
       }
     }
     const int t = core::yglobby::tier_of_rating(pl.rating);
@@ -448,22 +585,45 @@ void paint_beta_split(Paint& c, const State& s, double bottom, QRectF* code_box,
   const auto& P = pal();
   const Data& d = s.lobby;
   const QFont f11 = font(Face::F11), f12 = font(Face::F12), f13 = font(Face::F13), f13b = font(Face::F13b);
+#ifdef __APPLE__
+  const double rt = 226, rb = bottom - 50, RL = 244, RW = mac_lobby::room_width(s.rooms_width, p.worldTransform().m11());
+  const double CL = RL + RW + 12, CW = c.W - kRail - 28 - CL;
+  fill_box(p, RL + RW + 4, (rt + rb) / 2 - 22, 4, 44, 2, P.line_strong);
+#else
   const double rt = 226, rb = bottom - 50, RL = 244, RW = 425, CL = RL + RW + 12, CW = 964 - CL;
+#endif
   // Public rooms
   line_box(p, RL, rt, RW, rb - rt, 10, P.line_strong);
+#ifndef __APPLE__
   mt(p, QStringLiteral("Public rooms"), 261, rt + 21, 23, Qt::white);
+#else
+  double title_space = RW - 34;
+#endif
   const bool in_room = s.party.active;
   bool listed = false;
   for (const auto& r : d.rooms) listed |= in_room && r.code == s.party.code;
   if (!in_room || listed) {
     const QString label = in_room ? QStringLiteral("Leave room") : QStringLiteral("Create room");
+#ifdef __APPLE__
+    const double cw = std::min(RW * .48, mw(label, 21) + 30), cx = RL + RW - 18 - cw;
+    title_space = cx - 271;
+#else
     const double cw = mw(label, 21) + 30, cx = RL + RW - 18 - cw;
+#endif
     frame_button(c, cx, rt + 14, cw, 32, label, 21, in_room ? A_LEAVE_ROOM : A_CREATE);
   } else if (s.party.hosting) {
+#ifdef __APPLE__
+    const double cw = std::min(RW * .48, mw(QStringLiteral("Create room"), 21) + 30), cx = RL + RW - 18 - cw;
+    title_space = cx - 271;
+#else
     const double cw = mw(QStringLiteral("Create room"), 21) + 30, cx = RL + RW - 18 - cw;
+#endif
     frame_button(c, cx, rt + 14, cw, 32, QStringLiteral("Create room"), 21, A_PARTY_START, 0, !s.party.can_start);
     if (!s.party.can_start) c.hit(QRectF(cx, rt + 14, cw, 32), A_PARTY_START);   // dark still says why
   }
+#ifdef __APPLE__
+  mt(p, QStringLiteral("Public rooms"), 261, rt + 21, 23, Qt::white, title_space);
+#endif
   hline(p, RL + 1, rt + 59, RW - 2, P.soft_page);
   const double jy = rt + 69, jx = RL + RW - 77;
   fill_box(p, RL + 15, jy, RW - 30, 32, 7, P.page);
@@ -482,8 +642,14 @@ void paint_beta_split(Paint& c, const State& s, double bottom, QRectF* code_box,
       if (y + 57.5 > rb - 2) break;
       if (i > skip) hline(p, RL + 1, y - 1, RW - 2, P.soft_page);
       const QString status = r.in_game ? QStringLiteral("In game") : r.players >= r.size ? QStringLiteral("Full") : QStringLiteral("Waiting");
+#ifdef __APPLE__
+      const double action_w = !r.supported ? 74 :
+          std::clamp(text_width(f13, r.in_game ? QStringLiteral("Watch") : QStringLiteral("Join")) + 12., 52., 86.);
+      const double stw = text_width(f13, status), st_x = right - 23 - action_w - stw, cnt_r = st_x - 8, info_r = cnt_r - 42;
+#else
       const double stw = text_width(f13, status), st_x = right - 75 - stw, cnt_r = st_x - 8, info_r = cnt_r - 42;
-      mt(p, bare(r.name), 261, y + 11, 19, QColor(240, 240, 240), info_r - 261);
+#endif
+      draw_literal(p, bare(r.name), 261, y + 11, 19, QColor(240, 240, 240), info_r - 261);
       double sx = 261;
       for (int k = 0; k < std::clamp(r.size, 1, 6); ++k, sx += 10) dot(p, sx + 3, y + 37, 6, k < r.players ? kOk : P.line_strong);
       sx += 6;
@@ -495,8 +661,15 @@ void paint_beta_split(Paint& c, const State& s, double bottom, QRectF* code_box,
       if (!r.rules.empty() && sx < info_r - 40) tx(p, kDot + q(r.rules), sx, y + 30, f12, P.dim, std::max(1.0, info_r - sx));
       tx(p, QStringLiteral("%1/%2").arg(r.players).arg(r.size), cnt_r - 34, y + 18.75, f13, P.text2, 34, Qt::AlignRight);
       tx(p, status, st_x, y + 18.75, f13, r.in_game ? kAmber : r.players >= r.size ? P.dim : kOk);
+#ifdef __APPLE__
+      if (!r.supported) tx(p, QStringLiteral("Unsupported"), right - 15 - action_w, y + 20, f11, P.dim, action_w, Qt::AlignHCenter);
+      else if (r.in_game || r.players < r.size)
+        outline_button(c, right - 15 - action_w, y + 15.75, action_w, 26, r.in_game ? QStringLiteral("Watch") : QStringLiteral("Join"),
+                       !r.in_game, false, A_ROOM, i);
+#else
       if (r.in_game) outline_button(c, right - 67, y + 15.75, 52, 26, QStringLiteral("Watch"), false, false, A_ROOM, i);
       else if (r.players < r.size) outline_button(c, right - 67, y + 15.75, 52, 26, QStringLiteral("Join"), true, false, A_ROOM, i);
+#endif
       y += 57.5;
     }
   }
@@ -508,6 +681,10 @@ void paint_beta_split(Paint& c, const State& s, double bottom, QRectF* code_box,
     tx(p, L10a(QStringLiteral("%1 online")).arg(d.online), x, rt + 23, f12, P.dim, CL + CW - 14 - x);
   }
   hline(p, CL + 1, rt + 59, CW - 2, P.soft_page);
+  if (s.chat_embedded) {   // the Mac app's SwiftUI chat (SwiftChat.h) fills the panel under its head
+    if (chat_box) *chat_box = QRectF(CL + 2, rt + 61, CW - 4, rb - rt - 63);
+    return;
+  }
   const auto& pc = s.chat;
   const double iy = rb - 8, line_h = 34;
   fill_box(p, CL + 11, iy - line_h, CW - 22, line_h - 2, 7, P.page);

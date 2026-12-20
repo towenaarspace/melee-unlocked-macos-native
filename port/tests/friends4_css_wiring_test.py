@@ -37,6 +37,12 @@ def patch_file(name):
 
 
 INC = 'sourceport/game/include/mu_friends4_css.inc'
+
+
+def self_inc():
+    return read(INC)
+
+
 MENU = 'sourceport/game/shim/mu_slippi_menu.c'
 
 
@@ -246,8 +252,13 @@ class Screen(unittest.TestCase):
         self.assertIn('if (!v || !(v->flags & MU_LOBBY_F_INVITING)) return -1;', door)
         self.assertIn("if (d >= 0 && d < mu_f4_doors_open() && d != mine && v->seats[d].kind == MU_LOBBY_KIND_OPEN) return d;", door)
 
-    def test_a_started_match_is_never_followed_back_to_the_stage_select(self):
-        self.assertIn('!(mu_f4.view.flags & (MU_LOBBY_F_HOST | MU_LOBBY_F_STARTED)) && mu_f4.view.my_seat < mu_f4_doors_built()', self.inc)
+    def test_a_guest_keeps_its_select_while_the_host_picks_the_stage(self):
+        # 12-20: the guest was taken to the stage select with its pad off and could not change fighter.
+        self.assertNotIn('mu_lobby_watch_stage', self.inc)
+        self.assertNotIn('MU_LOBBY_M_STAGE_SELECT', self.inc)
+        self.assertNotIn('MU_LOBBY_OP_STAGE_SELECT', self.inc)   # the room refuses picks while it is told
+        lock = body(self.inc, 'static void mu_f4_lock_in(int mine)')   # the started match is joined from the select
+        self.assertIn('mu_lobby_css_exit(MU_LOBBY_EXIT_SPLASH);', lock)
 
     def test_lock_in_after_the_frozen_setup_then_the_splash(self):
         lock = body(self.inc, 'static void mu_f4_lock_in(int mine)')
@@ -342,7 +353,7 @@ class ReviewFixes(unittest.TestCase):
     def test_host_doors_follow_the_view_and_only_a_press_makes_a_cpu(self):
         host = body(self.inc, 'static void mu_f4_host_doors(CSSData* css, int mine)')
         human = host[host.index('if (door->p_kind == Gm_PKind_Human) {'):host.index('cpu = door->p_kind != Gm_PKind_NA;')]
-        self.assertIn('if (mu_f4.kind_seen[i] == 0xFF || mu_f4.kind_seen[i] == Gm_PKind_Human) {', human)
+        self.assertIn('if (mu_f4.kind_seen[i] == 0xFF || mu_f4.kind_seen[i] == Gm_PKind_Human || !mu_f4.door_press[i]) {', human)
         self.assertLess(human.index('mu_f4.sig[i] = 0;'), human.index('door->p_kind = door->p_kind_prev = Gm_PKind_Cpu;'))
         frame = body(self.inc, 'static void mu_friends4_css_frame(void)')
         self.assertIn('mu_f4.kind_seen[i] = mnCharSel_803F0DFC.doors[i].p_kind;', frame)
@@ -759,7 +770,7 @@ using u16 = uint16_t;
 struct PADStatus { u16 button = 0; int stickX = 0; int err = 0; };
 constexpr int PAD_ERR_NO_CONTROLLER = -1, PAD_BUTTON_START = 0x1000, PAD_BUTTON_B = 0x200, PAD_BUTTON_A = 0x100;
 constexpr int MU_LOBBY_WANT_FIND = 0, MU_LOBBY_WANT_P2 = 2, MU_LOBBY_WANT_PROAI = 4;
-struct { int view_ok = 1, partner_source = -1, partner_b_held = 0, partner_want = 0, curtain = 0, cancel_held = 0, cancel_mask = 0, menu_door = 0; unsigned short join_held[4]{}, menu_eat = 0; MuLobbyView view{}; PADStatus extra[2]{}; } lobby;
+struct { int view_ok = 1, partner_source = -1, partner_b_held = 0, partner_want = 0, curtain = 0, cancel_held = 0, cancel_mask = 0, menu_door = 0, settle = 0; unsigned short join_held[4]{}, menu_eat = 0; MuLobbyView view{}; PADStatus extra[2]{}; } lobby;
 void mu_lobby_menu_think(PADStatus*) {}   // KP2's door menu: not open in these samples
 void mu_lobby_settings_think(PADStatus*) {}   // LS2's Lobby settings: the beta's only, never open in these samples
 int screen = 1, requests = 0, op = -1, arg = -1;
@@ -980,6 +991,57 @@ class StageSounds(unittest.TestCase):
         self.assertLess(decide.index('lobby.curtain = 1;   /* a guest'), decide.index('gm_SetNextGameModeStateId(MU_SLP_STATE_CSS);'))
         css = body(read(MENU), 'static int lobby_css_decide(GameModeState* state)')
         self.assertIn('lobby.played = 1;\n        lobby.curtain = 0;', css)   # back from the match: the voice, as Melee
+
+    def test_the_friends_row_opens_the_room_without_the_beta(self):
+        # 12-19: without the beta the row went through the Direct select, back to the menu and a 2 s wait.
+        online = read('port/runtime/hle/slippi_online.cpp')
+        self.assertIn('yg_page::on() ? yg_page::create_room() : slippi::arena::friends_home_from_menu()', online)
+        home = body(read('port/runtime/hle/slippi_arena.cpp'), 'bool open_home_from_menu() {')
+        self.assertIn('submit_launcher_friends_create(false, true);', home)   # from the menu: no settle wait
+        self.assertLess(home.index('yougame::identity().ok'), home.index('submit_launcher_friends_create'))
+
+    def test_a_seat_left_empty_never_becomes_a_cpu_by_itself(self):
+        doors = body(self_inc(), 'static void mu_f4_host_doors(CSSData* css, int mine)')
+        self.assertIn('|| !mu_f4.door_press[i]) {', doors)
+        self.assertIn('mu_f4.door_press[i] = 4;', body(self_inc(), 'static void mu_f4_log_a(int mine)'))
+
+    def test_the_rooms_buttons_show_without_the_beta(self):
+        # 12-20: Rules, Lobby, Controls and the invites were hidden with the lobby beta off.
+        online = read('port/runtime/hle/slippi_online.cpp')
+        self.assertIn('    v.flags |= MU_LOBBY_F_BETA;', online)
+        settings = read('port/runtime/gx/pc_settings.cpp')
+        self.assertIn('\n  chat_overlay::select_top_buttons(f);', settings)
+        self.assertIn('f.own_room_options = own_room.active &&', settings)
+
+    def test_a_friends_match_connects_without_fixed_waits(self):
+        link = read('port/runtime/hle/yougame_link.cpp')
+        self.assertIn('if (done_at && (quick || now - done_at > 600)) return true;', link)
+        self.assertIn('!sent_at.count(conn)) send_address(conn);', link)   # addresses before the host's Start
+        net = read('port/runtime/hle/slippi_net.cpp')
+        self.assertIn('own_udp_ingress_->punch = yougame::udp::punch_replies.take();', net)
+        at = net.index('if (st == NetplayClient::ConnectStatus::INITIATED) {')
+        self.assertIn('milliseconds(5)', net[at:at + 200])
+
+    def test_everyone_sees_the_hands_without_the_beta(self):
+        hands = body(read(INC), 'static void mu_f4_hands(int mine)')
+        self.assertNotIn('MU_LOBBY_F_BETA', hands)
+        self.assertIn("if (lobby_chat) {   // this player's hand to the room", read('port/runtime/hle/slippi_online.cpp'))
+
+    def test_quitting_a_match_stays_in_the_room(self):
+        # 12-19: L+R+A+START still held from the quit match left the Friends select for the menu on its first frame.
+        select = patch_file('src/melee/mn/mncharsel.c')
+        self.assertIn('+        !mu_slippi_css_online() && !mu_lobby_css() &&', select)
+        menu = read(MENU)   # and the presses that went on never open the Rules screen or ask for a match
+        self.assertIn('lobby.played = 0;\n        lobby.settle = 1;', menu)
+        self.assertLess(menu.index('if (lobby.settle) {'), menu.index('else mu_lobby_settings_think(&mine);'))
+
+    def test_the_stage_pick_runs_no_leftover_lock_in(self):
+        # 12-19: Slippi Direct's code entry, then a Friends room: the stage pick searched Direct and dropped the room.
+        prep = body(read(MENU), 'static void sss_prep(GameModeState* state)')
+        clear = prep.index('mu_slippi_state()->callback = MU_SLP_CB_NONE;')
+        self.assertLess(prep.index('if (lobby.major) {'), clear)
+        self.assertLess(clear, prep.index('gmVsMelee_EnterSss(state, &lobby.vs);'))
+        self.assertEqual(prep.count('callback'), 1)   # an ordinary online stage select keeps its own
 
     def test_the_stage_pick_sounds_for_everyone(self):
         stage = patch_file('src/melee/mn/mnstagesel.c')

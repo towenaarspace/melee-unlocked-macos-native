@@ -8,6 +8,8 @@ namespace yougame::udp {
 struct EnetIngress {
   explicit EnetIngress(DropCounter* counter = nullptr) : senders(counter) {}
   Ingress senders;
+  std::vector<PunchReply> punch;   // a peer still punching gets its ack from here: nobody waits for it before connecting
+  uint8_t own_player = 1;          // this game's player number, as its probes carry it
   uint64_t (*clock)();
   void (*log)(const char*);
   static int ENET_CALLBACK intercept(ENetHost* host, ENetEvent* event) {
@@ -21,7 +23,19 @@ struct EnetIngress {
       if (event) event->type = (ENetEventType)42; // end service wait, as in Slippi's wake intercept
       return 1; // never a peer, never counted, never parsed
     }
-    return self.senders.accept({host->receivedAddress.host, host->receivedAddress.port}, self.clock(), self.log) ? 0 : 1;
+    const Endpoint from{host->receivedAddress.host, host->receivedAddress.port};
+    if (!self.senders.accept(from, self.clock(), self.log)) return 1;
+    Probe p;
+    if (!probe(host->receivedData, host->receivedDataLength, p)) return 0;
+    for (const auto& r : self.punch)
+      if (p.type == 0 && r.to == from && r.player == p.player && r.theirs == p.token) {
+        auto bytes = probe_bytes(1, r.mine, self.own_player);
+        ENetBuffer buffer;
+        buffer.data = bytes.data(); buffer.dataLength = bytes.size();
+        enet_socket_send(host->socket, &host->receivedAddress, &buffer, 1);
+        break;
+      }
+    return 1;   // a probe is never ENet's
   }
   void attach(ENetHost* host) {
     host->interceptContext = this;

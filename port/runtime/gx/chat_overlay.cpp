@@ -4,6 +4,7 @@
 // Nothing here has a window of its own: it is drawn on the foreground list like the game's HUD.
 // SPDX-License-Identifier: GPL-2.0-or-later
 #include "chat_overlay.h"
+#include "../abi/mu_lobby_wire.h"
 #include "../abi/mu_movement_assists.h"
 
 #include "chat.h"
@@ -1428,7 +1429,8 @@ void settings_panel(const Frame& f) {
   struct Row { const char* name; const char* value; bool edit; };
   const bool special = (mode & 0x90) != 0;
   const auto by_room = [](bool on) { return on ? "Allowed" : "Off"; };
-  const Row rows[11] =  {{"Privacy", f.settings_public ? "Public" : "Friends", false},
+  static const char* const sets[3] = {"Single games", "Best of 3", "Best of 5"};
+  const Row rows[12] =  {{"Privacy", f.settings_public ? "Public" : "Friends", false},
                        {"Room limit", limit, false},
                        {"Mode", mode_text, f.settings_host && !(mode & 0x90)},
                        {time ? "Time" : "Stocks", count, f.settings_host && !(mode & 0x90)},
@@ -1438,7 +1440,8 @@ void settings_panel(const Frame& f) {
                        {"Allow Rivals Wall Jump", by_room(s[9] & MU_ASSIST_WALLJUMP), f.settings_host},
                        {"Allow 20XX Melee 1.03", by_room(s[9] & MU_ROOM_ALLOW_20XX), f.settings_host},
                        {"Allow Tap Jump", by_room(!(s[9] & MU_ROOM_DENY_TAP)), f.settings_host},
-                       {"Allow Tilt Stick", by_room(!(s[9] & MU_ROOM_DENY_TILT)), f.settings_host}};
+                       {"Allow Tilt Stick", by_room(!(s[9] & MU_ROOM_DENY_TILT)), f.settings_host},
+                       {"Set", sets[s[10] < 3 ? s[10] : 0], f.settings_host}};
   const float left = special ? 215 : 152, right = special ? 1065 : 1128;
   const float top = special ? 199 : 175, bottom = special ? 507 : 728;
   const float footer = special ? 460 : 681;
@@ -1471,11 +1474,12 @@ void settings_panel(const Frame& f) {
     section(0, 452, "Player Controls");
     section(1, 452, "Movement Assists");
   }
-  const int visible = special ? 5 : 11;
+  const int visible = special ? 5 : 12;
   for (int r = 0; r < visible; ++r) {
-    const int col = r < 3 || r >= 8 ? 0 : 1;
-    const int line = r < 3 ? r : r < 5 ? r - 3 : r < 8 ? r - 5 : r - 8;
-    const float y = (r < 5 ? 308.0f : 483.0f) + static_cast<float>(line) * 44.0f;
+    const bool set_row = r == MU_LOBBY_CELL_SET;   // the Match column's third place, under Items
+    const int col = !set_row && (r < 3 || r >= 8) ? 0 : 1;
+    const int line = set_row ? 2 : r < 3 ? r : r < 5 ? r - 3 : r < 8 ? r - 5 : r - 8;
+    const float y = (r < 5 || set_row ? 308.0f : 483.0f) + static_cast<float>(line) * 44.0f;
     const float x0 = X(cols[col][0]), x1 = X(cols[col][1]);
     const bool selected = r == cell, editable = rows[r].edit;
     const ImU32 selected_ink = IM_COL32(26, 19, 14, 255);
@@ -1486,7 +1490,7 @@ void settings_panel(const Frame& f) {
     const float px = 19 * k;
     const float text_y = Y(y + 8);
     practice_menu::text(dl(), x0 + 13 * k, text_y, px, selected ? selected_ink : ink, rows[r].name, 0.0f, true);
-    if (r >= 5) {
+    if (r >= 5 && !set_row) {
       // Same width, same baseline, every permission. Horizontal arrows use
       // reserved space, so selection never changes how large the words are.
       const float state_x = x1 - 70 * k;
@@ -1514,7 +1518,8 @@ void settings_panel(const Frame& f) {
     const float y = 636, detail_px = 16 * k;
     dl()->AddLine(ImVec2(X(left + 31), Y(y)), ImVec2(X(right - 31), Y(y)), IM_COL32(76, 77, 106, 255), k);
     practice_menu::text(dl(), X(left + 31), Y(y + 13), detail_px, steel,
-                        "Z Controls: each player chooses their own options. 20XX requires everyone to agree.", 0.0f, true);
+                        cell == MU_LOBBY_CELL_SET ? "Tournament set for two players: ban stages, then the loser picks."
+                        : "Z Controls: each player chooses their own options. 20XX requires everyone to agree.", 0.0f, true);
   }
   const float foot_x = X(left + 31), px = 17 * k;
   const char* footer_text = tabs ? (editable ? "Left / Right  Change      L / R  Rules" : "L / R  Rules")

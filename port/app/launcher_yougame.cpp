@@ -43,6 +43,20 @@ namespace {
 
 constexpr const char* kSlug = "melee-unlocked";
 constexpr size_t kMaxRequest = 1u << 20;
+#ifdef _WIN32
+constexpr const char* kBuildPlatform = "windows";
+#elif defined(__APPLE__)
+constexpr const char* kBuildPlatform = "macos";
+#else
+constexpr const char* kBuildPlatform = "linux";
+#endif
+#ifdef __APPLE__
+// Mac updates replace the current bundle with a newer release only. Tell
+// the game which older version is listed without offering an unavailable restart.
+constexpr bool kCanRestartOlder = false;
+#else
+constexpr bool kCanRestartOlder = true;
+#endif
 
 const Env kProduction{"production", "https://yougame.co"};
 const Env kStaging{"staging", "https://staging.yougame.co"};
@@ -1176,11 +1190,7 @@ std::string listed_build_id(const std::string& version) {
     { std::lock_guard<std::mutex> lock(g_mutex); e = effective_env(g_env); }
     const Reply r = http("GET", e.site + "/g/" + kSlug, {"Accept: text/html", "User-Agent: MeleeUnlocked-Launcher"}, "", 8000);
     if (r.status == 200) {
-#ifdef _WIN32
-      found = native_build_from_listing(r.body, version, "windows");
-#else
-      found = native_build_from_listing(r.body, version, "linux");
-#endif
+      found = native_build_from_listing(r.body, version, kBuildPlatform);
       read = true;
     }
   } catch (const std::exception&) {
@@ -1213,7 +1223,7 @@ int version_rank(const std::string& a, const std::string& b) {
   return 0;
 }
 
-// The Windows (or Linux) build the listing page is handing out: the newest record for this platform.
+// The build the listing page is handing out: the newest record for this platform.
 // Used when this release is not listed yet. Ranked already searches that pool. Doubles used to refuse
 // the home until this exact release appeared, so the select stayed on "Waiting for players".
 std::string handed_out_build() {
@@ -1226,14 +1236,9 @@ std::string handed_out_build() {
   } catch (const std::exception&) {
   }
   if (page.empty()) return {};
-#ifdef _WIN32
-  const char* platform = "windows";
-#else
-  const char* platform = "linux";
-#endif
   std::string best_id, best_ver;
   for (const ListedBuild& row : listed_builds(page)) {
-    if (row.platform != platform || row.id.empty() || row.version.empty()) continue;
+    if (row.platform != kBuildPlatform || row.id.empty() || row.version.empty()) continue;
     if (best_ver.empty() || version_rank(row.version, best_ver) > 0) { best_ver = row.version; best_id = row.id; }
   }
   return best_id;
@@ -1348,7 +1353,7 @@ void refresh_allowed(const std::string& current_version, const std::wstring& exe
     if (listed_older.version.empty() || newer(a.version, listed_older.version)) listed_older = a;
   }
   if (listed) listed_older = Allowed{};
-  if (!listed_older.version.empty()) listed_older.restart = true;
+  if (!listed_older.version.empty()) listed_older.restart = kCanRestartOlder;
   if (newest) {
     std::lock_guard<std::mutex> lock(g_mutex);
     g_allowed = allowed;
@@ -1363,7 +1368,7 @@ void refresh_allowed(const std::string& current_version, const std::wstring& exe
     // Restart only into a GitHub release this launcher can fetch that plays YouGame the same way
     // (kFirstYouGameRelease and later) and is older than this one. Otherwise the game only says
     // which version YouGame is on.
-    a.restart = !newer(kFirstYouGameRelease, a.version) && newer(current_version, a.version);
+    a.restart = kCanRestartOlder && !newer(kFirstYouGameRelease, a.version) && newer(current_version, a.version);
     offer = a;
   }
   std::lock_guard<std::mutex> lock(g_mutex);
@@ -1413,7 +1418,7 @@ bool listed_current() {
 Allowed behind() { std::lock_guard<std::mutex> lock(g_mutex); return g_behind; }
 Allowed listed_older() {
   // Test runs: MELEE_LAUNCHER_TEST_LISTED_OLDER=<version> shows the Play page as while YouGame has not listed this release.
-  if (std::getenv("MELEE_LAUNCHER_TEST")) if (const char* t = std::getenv("MELEE_LAUNCHER_TEST_LISTED_OLDER")) return Allowed{t, "", ""};
+  if (std::getenv("MELEE_LAUNCHER_TEST")) if (const char* t = std::getenv("MELEE_LAUNCHER_TEST_LISTED_OLDER")) return Allowed{t, "", "", kCanRestartOlder};
   std::lock_guard<std::mutex> lock(g_mutex); return g_listed_older;
 }
 std::string file_sha256(const std::wstring& path) { return sha256_file(path); }

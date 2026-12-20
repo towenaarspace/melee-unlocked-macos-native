@@ -339,6 +339,11 @@ class Session {
     return rules_x_frozen_ok_ ? rules_x_frozen_[10] :
         is_host() ? (rules_x_mine_ok_ ? rules_x_mine_[10] : 0) : (rules_x_ok_ ? rules_x_[10] : 0);
   }
+  // The room's set (MU_LOBBY_RX_SET_SHIFT): 0 single games, 1 best of 3, 2 best of 5; the host's, as the modifiers.
+  unsigned room_set() const {
+    if (doubles()) return 0;
+    return mu_lobby_rules_x_set(rules_x_frozen_ok_ ? rules_x_frozen_.data() : is_host() ? rules_x_mine_.data() : rules_x_.data());
+  }
   bool rules_x_synced() const {
     if (doubles() || !is_host() || !rules_x_mine_ok_ || rules_x_revision_ <= 0) return false;
     for (const auto& seat : state_.seats) {
@@ -578,6 +583,8 @@ class Session {
   // no setup means Rooms dropped the match before it began, so the setup is let go and the select is back.
   void match_began() { if (has_setup_) began_ = true; }
   bool began() const { return began_; }
+  // This machine is playing the setup it holds (its plan was made): what next_match leaves behind.
+  void planned() { if (has_setup_) planned_match_ = setup_.match_id; }
   // This game refused the frozen setup before frame 1 (Squad Strike fighters it can't load). A guest
   // asks Rooms to end that match now (Rooms takes it from a seated guest before any final, within 60 s
   // of the session start, and sends sessionEnded setup_refused), so the host is back at the select
@@ -601,7 +608,25 @@ class Session {
   // pending call-off until a state without a setup arrives. The host calls it off now; a guest who becomes
   // the host while the room still carries that frozen setup calls it off then (adopt). Everyone waits for
   // the state without a setup. (A setup without its own matchId never got this far: plan() refuses it.)
+  //
+  // A guest can come back after the host has already pressed Start again (a slower machine, a message still on screen): the
+  // setup in the room is then the next match's, not the one just left. It was let go with the old one, the host waited for a
+  // player who never came, and the room closed (12-20). It is kept, and the search that takes the room back plays it.
   void next_match() {
+    if (!is_host() && !planned_match_.empty()) {
+      if (next_setup_.match_id.empty() && has_setup_ && !setup_.match_id.empty() && setup_.match_id != planned_match_) next_setup_ = setup_;
+      if (!next_setup_.match_id.empty() && next_setup_.match_id != planned_match_ && !state_.setup.is_null()) {
+        done_match_ = planned_match_;
+        setup_ = next_setup_; next_setup_ = Setup{};
+        has_setup_ = true; began_ = false; stale_frozen_ = false;
+        pending_call_off_.clear(); pending_frozen_ = json(); call_off_sent_ = false;
+        rules_x_frozen_ok_ = false; rules_x_frozen_revision_ = 0;
+        freeze_rules_x();
+        last_shared_ = json(); resends_ = 0;
+        return;
+      }
+    }
+    next_setup_ = Setup{};
     if (has_setup_ && !began_ && !setup_.match_id.empty()) {
       pending_call_off_ = setup_.match_id;
       pending_frozen_ = state_.setup;
@@ -612,6 +637,10 @@ class Session {
     stale_frozen_ = !state_.setup.is_null();
     has_setup_ = false;
     began_ = false;
+    // The match's frozen rules go with it. They were let go only by a state without a setup that came while the match
+    // was still held here: back on the select before Rooms had recorded the result (a quick quit), they stayed, and
+    // the host's Start was refused as "in a match" for as long as the room lived (12-20).
+    rules_x_frozen_ok_ = false; rules_x_frozen_revision_ = 0;
     setup_ = Setup{};
     last_shared_ = json();
     resends_ = 0;
@@ -647,6 +676,7 @@ class Session {
     stale_frozen_ = true;
     has_setup_ = false;
     setup_ = Setup{};
+    rules_x_frozen_ok_ = false; rules_x_frozen_revision_ = 0;
     if (is_host()) send_call_off();
   }
   bool calling_off() const { return !pending_call_off_.empty(); }
@@ -670,6 +700,8 @@ class Session {
       if (!has_setup_ && (done_match_.empty() || in.setup.match_id != done_match_) &&
           (pending_call_off_.empty() || in.setup.match_id != pending_call_off_)) {
         setup_ = in.setup; has_setup_ = true; freeze_rules_x();
+      } else if (has_setup_ && !in.setup.match_id.empty() && in.setup.match_id != setup_.match_id && in.setup.match_id != done_match_) {
+        next_setup_ = in.setup;   // the host's next Start, while this player is still leaving the last match
       }
       return true;
     }
@@ -770,6 +802,7 @@ class Session {
     }
     if (state_.setup.is_null()) {
       stale_frozen_ = false;
+      next_setup_ = Setup{};
       pending_call_off_.clear(); pending_frozen_ = json(); call_off_sent_ = false;   // the room let it go
       if (has_setup_) {
         if (!began_) { has_setup_ = false; setup_ = Setup{}; }   // dropped before the splash
@@ -970,6 +1003,8 @@ class Session {
   uint32_t refusal_count_ = 0;
   // next_match: the finished match's id, and whether the state still shows its frozen setup
   std::string done_match_;
+  std::string planned_match_;   // the match this machine planned last (planned)
+  Setup next_setup_;            // a newer match's setup that came while the last one was still held (next_match)
   bool stale_frozen_ = false;
   // a setup that never began, until a state without a setup: its matchId, its frozen setup as the state
   // showed it (null: not seen yet), and whether this player's end-session went out
@@ -1024,7 +1059,7 @@ class Control {
   struct View {
     bool known = false, host = false, started = false, unsupported = false;
     bool owns_local = false;
-    unsigned room_modifiers = 0;
+    unsigned room_modifiers = 0, room_set = 0;
     bool squad_available = false;
     bool meleevs_available = false;   // Session::meleevs_available
     std::string squad_budget;
@@ -1050,7 +1085,7 @@ class Control {
     { std::lock_guard<std::mutex> lock(mutex_); todo.swap(intents_); }
     for (auto& f : todo) f(s);
     View v;
-    v.room_modifiers = s.room_modifiers();
+    v.room_modifiers = s.room_modifiers(); v.room_set = s.room_set();
     v.known = s.known(); v.host = s.is_host(); v.unsupported = s.unsupported();
     v.squad_available = s.squad_available(); v.squad_budget = s.squad_budget();
     v.meleevs_available = s.meleevs_available();

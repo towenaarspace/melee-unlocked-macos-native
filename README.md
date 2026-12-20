@@ -24,12 +24,12 @@ for test coverage and remaining native port work.
 ---
 
 
-# Melee Unlocked 1.0
+# Melee Unlocked 1.1
 
 <a href="https://recomplauncher.com/game/melee-unlocked"><picture><source media="(prefers-color-scheme: dark)" srcset="https://recomplauncher.com/assets/press/launcher/badge-light.svg"><img alt="Get it on RecompLauncher" src="https://recomplauncher.com/assets/press/launcher/badge-dark.svg" height="48"></picture></a>
 
-A native Windows and Linux build of Super Smash Bros. Melee (NTSC 1.02) with **Slippi and YouGame
-online play** and an **unlocked display frame rate.** It has two engines, and the launcher lets you pick.
+A native Windows, Linux and Mac build of Super Smash Bros. Melee (NTSC 1.02) with **Slippi and YouGame
+online play** and an **unlocked display frame rate.** The Windows launcher offers two engines. Mac uses the Source Port.
 
 **Source Port (the main build).** The game is compiled for Windows from C source code, the
 decompilation of Melee, and built as a native library. No GameCube code is run, emulated or
@@ -191,10 +191,32 @@ for one session while preserving the engine's native mod support and saved mod c
 Download `MeleeUnlocked-<version>-win64.zip` from [Releases](https://github.com/hero88go/melee-unlocked/releases)
 and extract it anywhere. On Linux, download `MeleeUnlocked-<version>-linux-x86_64.tar.gz`, extract it
 and run `./MeleeUnlocked` (its README covers GameCube adapter setup). Or take the single-file
-`MeleeUnlocked-<version>-x86_64.AppImage` instead (see [Linux AppImage](#linux-appimage)). Mac is experimental: build it
-from source with `port/mac/build_full.py`. The RTX Pack (NVIDIA RTX and RTX Remix) downloads from
+`MeleeUnlocked-<version>-x86_64.AppImage` instead (see [Linux AppImage](#linux-appimage)). For Mac, see [Mac installation](#mac-installation).
+On Windows, the RTX Pack (NVIDIA RTX and RTX Remix) downloads from
 Video > Ray tracing in the game. Then pick one of two ways to run it. **The launcher is optional**;
 the game does not depend on it, and the manual way is complete on its own.
+
+### Mac installation
+
+On macOS 15 or later, download `MeleeUnlocked-<version>-macos-universal.zip` from the
+[release page](https://github.com/Hero88go/melee-unlocked/releases). The same app supports
+Apple silicon and Intel processors with AVX2 and FMA. Unzip it, move MeleeUnlocked.app into
+Applications and open it. In the Swift launcher, choose **Browse** on the Game
+page, select your own Melee NTSC 1.02 ISO and press **Play**. The launcher
+remembers your disc image.
+
+You can play offline without a YouGame account or the desktop app. To sign in
+without the app, choose **YouGame → Connect with a code** and approve in your
+browser. **Launch with YouGame extension** is optional.
+
+The launcher checks for updates at startup. You can also use **Check for updates**.
+By default, you decide whether to install each release. Turn on **Update automatically**
+to install verified updates after the game closes. Settings, saves, mods and replays
+are stored separately, so you can also replace the app while it is closed.
+
+Exporting a replay to MP4 requires FFmpeg at `/opt/homebrew/bin/ffmpeg` or
+`/usr/local/bin/ffmpeg`. To use another installation, set `MELEE_FFMPEG` to the full
+path of its executable before starting the launcher.
 
 ### Manual (no launcher)
 
@@ -524,6 +546,8 @@ Johnny Brookes Aka Lainthewired for their major contribution of the last graphic
 SSBM_Arte for subframe rollback: the idea and the original implementation of sending inputs between frames so the other game can predict and roll back sooner. Melee Unlocked's early inputs, early rollback and the check against faked early inputs are adapted from that work, and the exclusive audio timing draws on Arte's audio research.
 
 Chris (x9x9x9x9x9) for Squad Strike, and Tyler for its idea.
+
+**towenaar.space ([towenaarspace](https://github.com/towenaarspace))** for the Apple Silicon Mac work in [PR #170](https://github.com/Hero88go/melee-unlocked/pull/170): the Mac app's OpenGL renderer uploads each frame's draw data once (their batching idea), and the Mac loader's support for the 1.0.95 game's file and folder imports follows their approach. The Mac's Export video via the player's own FFmpeg and its Finder, Trash and updater behaviour were also guided by their PR.
 
 **The YouGame team** for YouGame declared game modes, Friends and ranked matchmaking, and couch Doubles support ([PR #148](https://github.com/Hero88go/melee-unlocked/pull/148)).
 

@@ -67,6 +67,10 @@ void binding_table() {
   // Not in box mode: nothing is touched.
   p.stick_x = 5;
   CHECK(!host::apply_box_actions(false, bit(BindAction::SRight) | bit(BindAction::ModX), p, s) && p.stick_x == 5);
+  // The shield buttons need no Mod X or Mod Y (a Frame1 has none to bind), and never lower a deeper press.
+  p = {}; CHECK(!host::apply_box_actions(false, bit(BindAction::LightShield), p, s) && p.trig_r == 49 && p.stick_x == 0);
+  p = {}; CHECK(!host::apply_box_actions(false, bit(BindAction::MidShield), p, s) && p.trig_r == 94);
+  p = {}; p.trig_r = 200; host::apply_box_actions(false, bit(BindAction::LightShield), p, s); CHECK(p.trig_r == 200);
   // In box mode: Mod X walk, the shield buttons press R, Mod X + Mod Y + C-Left is D-pad Left.
   p = {};
   CHECK(host::apply_box_actions(true, bit(BindAction::SRight) | bit(BindAction::ModX), p, s) && p.stick_x == 53 && p.stick_y == 0);
@@ -138,6 +142,15 @@ void port_offer() {
   CHECK(host::open_port_for_pad(feeding, facts) == -1);
   // The keyboard is one device: matched whatever its index.
   CHECK(host::port_playing(feeding, {DeviceKind::Keyboard, 3}) == 1);
+  // A Frame1 set as player 1 in DInput, then switched to XInput (12-19): it still plays as player 1.
+  facts = {}; facts.xinput[1] = true;
+  sources = host::default_port_sources(); sources[0] = {DeviceKind::HidPad, 0};
+  feed(feeding);
+  CHECK(feeding[0].kind == DeviceKind::XInputPad && feeding[0].index == 1);
+  facts.hid[0] = true; feed(feeding);                       // both there: the player's own choice
+  CHECK(feeding[0].kind == DeviceKind::HidPad);
+  facts.hid[0] = false; sources[1] = {DeviceKind::XInputPad, 1}; feed(feeding);   // player 2's pad is never taken
+  CHECK(feeding[0].kind == DeviceKind::HidPad && feeding[1].kind == DeviceKind::XInputPad);
   // Nothing plugged in at all: port 1 plays the keyboard, port 2 is the first open one.
   facts = {};
   sources = host::default_port_sources();

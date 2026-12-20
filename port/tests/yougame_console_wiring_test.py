@@ -711,7 +711,7 @@ int mu_native_rtx_semantics(void)
         # Build 58: upstream v0.9.102 adds 1 (grizumi, the live Fountain of Dreams scenery).
         # Build 65: upstream v0.9.104 adds 9 (render semantics in cobj/dobj/lobj/tobj 6, Kirby hats in ftparts 2, gm_1601 1).
         # The 4-player Friends select adds 2 (the host-only Rules and Teams guards in mncharsel).
-        self.assertEqual(len(hunks), 10260)  # Main and Main Stage native hooks.
+        self.assertEqual(len(hunks), 10261)  # Main and Main Stage native hooks.
         for i, h in enumerate(hunks):
             after = patch[h.end():hunks[i + 1].start() if i + 1 < len(hunks) else len(patch)]
             after = after.split('diff --git ')[0]

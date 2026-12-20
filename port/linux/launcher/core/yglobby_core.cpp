@@ -7,8 +7,12 @@
 
 #include "launcher_yglobby.h"
 #include "launcher_room.h"
+#include "launcher_room_directory.h"
 #include "launcher_lobby.h"
 #include "launcher_yougame.h"
+#ifdef __APPLE__
+#include "../../../mac/launcher/room_action.h"
+#endif
 
 #include <algorithm>
 #include <cstdio>
@@ -114,7 +118,11 @@ core::yglobby::Player player(const yg::Player& p) {
   o.searching = utf8(p.searching); o.watch_room = utf8(p.watch_room);
   o.main = p.main; o.rating = p.rating; o.build = p.build; o.link = p.link;
   o.in_match = p.in_match; o.friend_ = p.friend_; o.you = p.you; o.hidden = p.hidden;
-  if (const yg::NameTag* t = yg::tag_of(p)) o.tag = utf8(t->word);
+  if (const yg::NameTag* t = yg::tag_of(p)) {
+    o.tag = utf8(t->word);
+    o.tag_look = t->style;
+    if (t->name) o.tag_name = (uint32_t)GetRValue(t->name) << 16 | (uint32_t)GetGValue(t->name) << 8 | GetBValue(t->name);
+  }
   o.party_locked = !o.party.empty() && yg::room_locked(o.party);
   o.wii = p.wii;
   return o;
@@ -136,10 +144,12 @@ void room_launch_now(int variant, const std::string& code, bool host, const std:
   std::vector<std::string> args = {"--no-mod-autodetect", "--launcher-arena", code, host ? "host" : "guest",
                                    ready.empty() ? "-" : ready, "--room-melee103", variant == 3 ? "on" : "off"};
   if (const std::string disc = room_disc(variant); !disc.empty()) args.insert(args.end(), {"--mod-iso", disc});
+#ifndef __APPLE__
   if (const std::string pass = yg::party_pass(code); !pass.empty()) {   // the party's room password (1.0.72)
     args.insert(args.end(), {"--room-pass", hex(pass)});
     host::log("party: the room's password goes with the game");
   }
+#endif
   play(args);
 }
 void room_launch(int variant, const std::string& code, bool host, const std::string& ready) {
@@ -249,6 +259,26 @@ namespace in = core::internal;
 namespace yg = launcher::yglobby;
 
 int source() { return yg::source_state(); }
+#ifdef __APPLE__
+std::string room_share_code() {
+  const auto game = yg::game_lobby();
+  if (game.active) return game.short_code.empty() ? game.code : game.short_code;
+  const auto room = launcher::room::current();
+  return room.connected && launcher::room::valid_code(room.code) ? room.code : std::string();
+}
+LobbyPages lobby_pages() {
+  const auto data = yg::current();
+  LobbyPages pages;
+  for (const auto& p : data.players)
+    if (!p.you && (p.friend_ || p.link == 1)) pages.friends.push_back(in::player(p));
+  for (const auto& p : data.offline_friends) pages.offline.push_back(in::player(p));
+  for (const auto& r : data.results)
+    pages.results.push_back({in::utf8(r.at), in::utf8(r.result), r.rating, r.change});
+  for (const auto& l : data.leaders)
+    pages.leaders.push_back({in::utf8(l.name), in::utf8(l.user), l.place, l.rating, l.wins, l.matches});
+  return pages;
+}
+#endif
 Data current() {
   const yg::Data d = yg::current();
   Data o;
@@ -297,7 +327,30 @@ const char* build_name(int build) {
   return build >= 0 && build < 4 ? names[build] : "";
 }
 void play(int queue) { yg::play(queue); }
+#ifdef __APPLE__
+void join_room(const Room& shown) {
+  Room room;
+  switch (mac_room::select(current().rooms, shown, &room)) {
+    case mac_room::Action::Changed: in::say(L"The room has changed. Choose it again."); return;
+    case mac_room::Action::Unsupported: in::say(L"This Friends room's mode is not supported by this build yet."); return;
+    case mac_room::Action::Full: in::say(L"That Friends room is full."); return;
+    case mac_room::Action::Watch:
+      if (!yg::repeat_press()) in::say(yg::watch(in::wide(room.code)));
+      return;
+    case mac_room::Action::JoinParty:
+      // A launcher-held party opens no game until the host starts it.
+      // join_party_code checks the current lock and asks before joining.
+      join_party_code(room.code, room.host.empty() ? room.name : room.host);
+      return;
+    case mac_room::Action::JoinGame:
+      // Use the directory's mode-to-seat mapping, including Squad Strike.
+      join_text(room.code);
+      return;
+  }
+}
+#else
 void join_room(const Room& room) { yg::join(in::wide(room.code), room.size, [](const std::wstring& s) { in::say(s); }); }
+#endif
 std::string watch(const std::string& code) { return in::utf8(yg::watch(in::wide(code))); }
 void join_text(const std::string& input) { yg::join_text(in::wide(input), [](const std::wstring& s) { in::say(s); }); }
 void create_room(bool is_public) { yg::create_room(is_public); }
@@ -374,11 +427,22 @@ void dm_send(const std::string& user, const std::string& text) { yg::dm_send(use
 PublicChat public_chat() {
   const auto c = yg::public_chat();
   PublicChat o;
-  o.note = in::utf8(c.note); o.signed_in = c.signed_in; o.loaded = c.loaded;
-  for (const auto& l : c.lines) o.lines.push_back({l.id, in::utf8(l.name), in::utf8(l.body), in::utf8(l.sender), l.at, l.mine, l.main});
+  o.note = in::utf8(c.note); o.signed_in = c.signed_in; o.loaded = c.loaded; o.more = c.more;
+  for (const auto& l : c.lines) {
+    PublicLine x{l.id, in::utf8(l.name), in::utf8(l.body), in::utf8(l.sender), l.at, l.mine, l.main};
+    std::wstring body;
+    if (yg::edited_body(l.id, l.sender, &body)) { x.body = in::utf8(body); x.edited = true; }
+    x.reply_to = yg::reply_parent(l.id, l.sender);
+    for (const auto& r : yg::reactions(l.id)) x.reactions.push_back({r.emoji, r.users, r.mine});
+    o.lines.push_back(std::move(x));
+  }
   return o;
 }
-void public_chat_send(const std::string& text) { yg::public_chat_send(in::wide(text)); }
+void public_chat_send(const std::string& text, const std::string& reply_to) { yg::public_chat_send(in::wide(text), reply_to); }
+void public_chat_more() { yg::public_chat_more(); }
+void public_chat_delete(const std::string& id) { yg::public_chat_delete(id); }
+void edit_message(const std::string& id, const std::string& body) { yg::edit_message(id, in::wide(body)); }
+void toggle_reaction(const std::string& id, const std::string& emoji) { yg::toggle_reaction(id, emoji); }
 
 namespace {
 std::string bare_name(const std::string& n) { const size_t h = n.find('#'); return h != std::string::npos && h > 0 ? n.substr(0, h) : n; }
@@ -412,11 +476,17 @@ Party party() {
     o.active = true; o.capacity = lobby.capacity > 0 ? lobby.capacity : 6; o.code = lobby.code; o.host = lobby.host;
     o.in_match = lobby.in_match; o.hosting = lobby.hosting;
     for (const auto& m : lobby.members) o.members.push_back({m.name, m.ready});
+    const auto game = yg::game_party();   // the game's Friends room has its own party chat (launcher_skin_beta party_chat_state)
+    if (game.connected) { o.chat_open = true; for (const auto& l : game.chat) o.chat.push_back({l.name, l.body, (long long)l.at_ms, l.self}); }
   } else if (!room.code.empty() && (room.connected || room.error.empty())) {
     o.active = true; o.code = room.code; o.hosting = room.hosting(); o.can_start = room.can_start();
     o.starting = room.started || room.launching;
     for (const auto& [id, m] : room.members) { o.members.push_back({m.name, m.ready}); if (id == room.host) o.host = m.name; }
     if (o.members.empty()) { const std::string me = launcher::yougame::account().name; o.members.push_back({me, false}); o.host = me; }
+    if (room.connected && launcher::room::valid_code(room.code) && !room.me.empty() && room.members.count(room.me)) {
+      o.chat_open = true;
+      for (const auto& l : room.chat) o.chat.push_back({l.name, l.body, (long long)l.at_ms, l.self});
+    }
   }
   std::lock_guard<std::mutex> lock(g_party_mutex);
   const auto now = std::chrono::steady_clock::now();
@@ -428,19 +498,38 @@ Party party() {
     o.invited.push_back({i.user, i.name, int(600 - std::chrono::duration_cast<std::chrono::seconds>(now - i.at).count())});
   return o;
 }
+bool party_chat_send(const std::string& text) {
+  if (yg::game_lobby().active) {
+    const auto game = yg::game_party();
+    return game.connected && yg::game_party_send(game.code, text);
+  }
+  const auto room = launcher::room::current();
+  return room.connected && launcher::room::chat_send(room.code, text);
+}
 void party_invite(const Player& p) {
   if (p.code.empty()) return;
   std::string code = yg::game_lobby().active ? yg::game_lobby().code : launcher::room::current().code;
   if (code.empty()) { launcher::room::open(std::string(), 0, false); code = launcher::room::current().code; }   // no game
   if (code.empty()) { in::say(L"Couldn't open your party. Sign in to YouGame and try again."); return; }
-  {
-    std::lock_guard<std::mutex> lock(g_party_mutex);
-    bool listed = false;
-    for (auto& i : g_invites) if (i.user == p.code) { i.at = std::chrono::steady_clock::now(); listed = true; }
-    if (!listed) g_invites.push_back({p.code, p.name, std::chrono::steady_clock::now()});
-  }
+  auto record = [p] {
+    {
+      std::lock_guard<std::mutex> lock(g_party_mutex);
+      bool listed = false;
+      for (auto& i : g_invites) if (i.user == p.code) { i.at = std::chrono::steady_clock::now(); listed = true; }
+      if (!listed) g_invites.push_back({p.code, p.name, std::chrono::steady_clock::now()});
+    }
+    in::say(in::wide("Invited " + bare_name(p.name) + ": they get a Join button in their messages."));
+  };
+#ifdef __APPLE__
+  yg::dm_send_checked(p.code, in::wide(invite_text(code)), [record, code](bool sent) {
+    if (!sent) { in::say(L"Invite not sent. Share the party code so your friend can join."); return; }
+    const auto lobby = yg::game_lobby();
+    if ((lobby.active ? lobby.code : launcher::room::current().code) == code) record();
+  });
+#else
+  record();
   yg::dm_send(p.code, in::wide(invite_text(code)));
-  in::say(in::wide("Invited " + bare_name(p.name) + ": they get a Join button in their messages."));
+#endif
 }
 void party_leave() { launcher::room::leave(); in::say(L"You left the room."); }
 void party_start() {
@@ -463,14 +552,21 @@ std::string invite_code_in(const std::string& text) {
 }
 void join_party_code(const std::string& code, const std::string& from) {
   if (!launcher::room::valid_code(code)) return;
-  // A room that needs a password (the invite said so) asks for it first, and keeps it for the party's game (1.0.72).
+  std::string pass;
   if (yg::room_locked(code)) {
-    std::string pass;
     if (!yg::ask_room_password(&pass)) { in::say(L"Join cancelled."); return; }
+#ifndef __APPLE__
     yg::set_party_pass(code, pass);
+#endif
   }
   { std::lock_guard<std::mutex> lock(g_party_mutex); g_party_error_shown = {}; }
+#ifdef __APPLE__
+  // The launcher party checks admission in hello(). Start creates a
+  // separate arena, so keep the party password out of the game arguments.
+  launcher::room::open(code, 0, false, launcher::room::kPublic, pass);
+#else
   launcher::room::open(code, 0, false);
+#endif
   in::say(in::wide("Joining " + bare_name(from) + "'s party."));
 }
 void create_room_with(int privacy, int size, const std::string& password, int mode, int stocks, int items) {

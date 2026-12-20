@@ -1,5 +1,8 @@
 // The installed YouGame app as the launcher's sign-in (launcher_yougame_app.h).
 // SPDX-License-Identifier: GPL-2.0-or-later
+#ifdef __APPLE__
+#include "../mac/mac_desktop.h"
+#endif
 #include <cstdlib>
 #include <cctype>
 #include <cwchar>
@@ -72,6 +75,9 @@ extern char** environ;
 #include <mutex>
 #include <thread>
 #include "yougame_channel.h"
+#if defined(__APPLE__) && !defined(SOCK_CLOEXEC)
+#define SOCK_CLOEXEC 0   // macOS has no such flag; the probe socket below is closed at once
+#endif
 
 #if defined(_WIN32) && defined(_MSC_VER)
 #pragma comment(lib, "shell32.lib")
@@ -164,6 +170,9 @@ std::string run_text(const std::vector<std::string>& argv) {
   return text;
 }
 bool installed(bool staging) {
+#ifdef __APPLE__
+  return mac_desktop::handles_scheme(staging ? "yougame-staging" : "yougame");   // LaunchServices, from its Info.plist
+#endif
   const std::string handler = run_text({"xdg-mime", "query", "default", std::string("x-scheme-handler/") + (staging ? "yougame-staging" : "yougame")});
   return handler.find(".desktop") != std::string::npos;
 }
@@ -190,7 +199,11 @@ bool start(bool staging, int wait_ms) {
   if (running(staging)) return true;
   if (!installed(staging)) return false;
   // The app's own quiet-start link, through the desktop's link handler (tray only, no window).
+#ifdef __APPLE__
+  mac_desktop::open(staging ? "yougame-staging://tray" : "yougame://tray", true);   // open -g: never in front of the player
+#else
   run_text({"xdg-open", staging ? "yougame-staging://tray" : "yougame://tray"});
+#endif
   for (int waited = 0; waited < wait_ms; waited += 500) {
     usleep(500 * 1000);
     if (running(staging)) return true;

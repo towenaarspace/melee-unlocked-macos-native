@@ -239,13 +239,13 @@ static void pages_frame(HSD_GObj* menu, int canvas, int idle);
 static int unranked_val = -1;      /* Unranked's slider: 0 YouGame, 1 Both, 2 Slippi; -1 the page's own */
 static int yg_active;   /* mu_yg_panel.inc: the lobby beta's panel shows (stick / D-pad Right goes into it) */
 static int yg_ask(u8 op, int arg, void* out, unsigned int cap);   /* mu_yg_panel.inc */
-/* The lobby beta's Friends row (owner 12-08: "needs to go instantly and work immediately"): the host opens this
+/* The Friends row (owner 12-08: "needs to go instantly and work immediately"): the host opens this
  * player's own room from the menu, as the panel's Create a room does. Through the Direct select it bounced back
  * to the menu and waited two seconds before the room's select. 1 when the host took it. */
 static int yg_friends_direct(void)
 {
     unsigned char ok = 0;
-    return yg_ask(0x7B, -1, &ok, 1) >= 1 && ok == 1;   /* the host answers 1 only with the beta on */
+    return yg_ask(0x7B, -1, &ok, 1) >= 1 && ok == 1;   /* 0: the host can't here, the row goes its usual way */
 }
 static int doubles_ranked;         /* Ranked's slider: 0 Ranked (singles, each session's start), 1 Ranked Doubles */
 static void pages_doubles_step(int dir);
@@ -1580,7 +1580,7 @@ void mu_slippi_online_menu_think(HSD_GObj* gp)
     } else if ((buttons & MenuInput_Confirm) && !pick_slippi() && selected_option == MU_SLP_OPT_FRIENDS && yg_friends_direct()) {
         mn_804D6BC8.cooldown = 30;
         sfxForward();
-        OSReport("online menu: Friends (beta): this player's room opens straight away\n");
+        OSReport("online menu: Friends: this player's room opens straight away\n");
     } else if ((buttons & MenuInput_Confirm) && ranked_supported && tournament_offered &&
         selected_option == MU_SLP_OPT_TOURNAMENT) {
         tournament_query(MU_TOURNEY_JOIN);
@@ -1956,6 +1956,8 @@ static struct {
     int played;           /* the select left for a match: the next visit parks the room first */
     int curtain;          /* the stage is picked: the select is only passed through, hidden (mu_lobby_curtain) */
     int curtain_frames, curtain_started;
+    int set_games;   /* the running match is a set with stage bans: its length (3, 5), 0 a single game */
+    int settle;   /* back from a match: frames since the last button, 0 once they have been let go (the pads' code) */
     unsigned char curtain_refusals;   /* view.refusal_seq when it went up: a new refusal lifts it at once */
     unsigned char arm;    /* the arming this select opened on (view.arm): another one is never left */
     int partner_source, partner_b_held;   /* Doubles: the controller that plays Player 2's door, its B */
@@ -1982,6 +1984,22 @@ static struct {
     GameRules rules;      /* the player's own rules, back when the lobby closes */
     PADStatus extra[2];   /* a six-seat room: doors 5 and 6's pads (mu_lobby_pads), read as pads 5 and 6 */
 } lobby;
+
+/* Friends sets (owner's pick E, 12-03: "REUSE, no new systems"; 12-20): the host's Set row in Lobby settings. The set itself is
+ * YouGame Ranked's: its ban screens (mu_ranked_setup*.c), its score and its rules, on this room's one connection. */
+static int lobby_set_option;
+int mu_lobby_set_option(void)
+{
+    /* Tests only (MELEE_TEST_LOBBY_SET=1|2): the host's row as a player would set it. */
+    const char* t = mu_test_getenv("MELEE_TEST_LOBBY_SET");
+    return t != NULL && (*t == '1' || *t == '2') ? *t - '0' : lobby_set_option;
+}
+void mu_lobby_set_option_change(int change)
+{
+    lobby_set_option = (lobby_set_option + (change < 0 ? MU_LOBBY_SET_OPTIONS - 1 : 1)) % MU_LOBBY_SET_OPTIONS;
+}
+/* The running Friends match is a set of this many games, else 0 (mu_online.c, mu_ranked_setup*.c). */
+int mu_lobby_set_games(void) { return lobby.major ? lobby.set_games : 0; }
 
 static int lobby_view_op(unsigned char op, MuLobbyView* out)
 {
@@ -2280,6 +2298,12 @@ void mu_lobby_pads(PADStatus* status)
         if (!lobby.cancel_held) lobby.cancel_mask = 0;
         if (lobby.cancel_mask) mine.button &= (u16) ~PAD_BUTTON_B;   /* the cancel's B, still down */
     }
+    if (lobby.settle) {
+        /* L + R + A + START pressed over and over to leave a match went on into the room: L opened the Rules screen,
+         * START asked for the next match (12-20). Buttons count again once they have been up for a fifth of a second. */
+        lobby.settle = mine.err == 0 && mine.button != 0 ? 1 : lobby.settle > 12 ? 0 : lobby.settle + 1;
+        mine.button = 0;
+    }
     if (lobby.curtain) memset(&mine, 0, sizeof mine);   /* nothing to act on while it is hidden */
     if (lobby.menu_eat) {   /* the A / B / X that closed the door menu never reaches the switch under the hand */
         if (!(mine.button & lobby.menu_eat)) lobby.menu_eat = 0;
@@ -2339,7 +2363,14 @@ static void mu_lobby_settings_think(PADStatus* mine)
         if ((press & PAD_BUTTON_LEFT) || (stick_x == -1 && stick_y == 0 && lobby.ls_stick != -1)) change = -1;
         if ((press & (PAD_BUTTON_RIGHT | PAD_BUTTON_A)) || (stick_x == 1 && stick_y == 0 && lobby.ls_stick != 1)) change = 1;
         lobby.ls_stick = stick;
-        if (move && lobby.ls_cell + move >= 0 && lobby.ls_cell + move <= ((lobby.view.mode & (MU_LOBBY_M_SQUAD | MU_LOBBY_M_MELEEVS)) ? 4 : 10)) { lobby.ls_cell += move; sfxMove(); }
+        if (move) {   /* as drawn: Room, then Match with Set under Items, then the permissions */
+            static const signed char order[12] = { 0, 1, 2, 3, 4, MU_LOBBY_CELL_SET, 5, 6, 7, 8, 9, 10 };
+            const int last = (lobby.view.mode & (MU_LOBBY_M_SQUAD | MU_LOBBY_M_MELEEVS)) ? 4 : 11;
+            int at = 0;
+            while (at < 11 && order[at] != lobby.ls_cell) ++at;
+            at += move;
+            if (at >= 0 && at <= last) { lobby.ls_cell = order[at]; sfxMove(); }
+        }
         if (change) {
             if ((lobby.view.flags & MU_LOBBY_F_HOST) && lobby.ls_cell >= 2) { lobby.ls_change = change; sfxMove(); }
             else lbAudioAx_80024030(3);   /* privacy and the room limit are the room's own; guests see the host's */
@@ -2599,6 +2630,7 @@ static void lobby_open(void)
         if (assists_arm != v.arm) {
             assists_arm = v.arm;
             mu_assist_set_room_options(MU_ROOM_RULES_DEFAULT);
+            lobby_set_option = 0;
         }
     }
     lobby.rules = *gmMainLib_GetGameRules();
@@ -2647,6 +2679,9 @@ static void lobby_css_prep(GameModeState* state)
         unsigned char next = 2;
         mu_slippi_cmd(CMD_CLEANUP_CONNECTIONS, &next, 1, NULL, 0, NULL);
         lobby.played = 0;
+        lobby.settle = 1;
+        if (lobby.set_games) { mu_ranked_set_reset(); mu_ranked_update_reset(); }
+        lobby.set_games = 0;
     }
     lobby.exit = MU_LOBBY_EXIT_NONE;
     lobby.watching = 0;
@@ -2667,6 +2702,27 @@ static void lobby_css_prep(GameModeState* state)
 #if MU_SQUAD
     if (!(lobby.view.mode & MU_LOBBY_M_DOUBLES)) gmSquad_LobbyAdmission();
 #endif
+}
+
+/* Everyone is in: a set goes to the stage bans before its first game, as Ranked does after its select. Both machines ask
+ * about the same frozen match, so both take the same way. An added fighter has no place on those screens (Slippi's own
+ * cast only): that match plays as a single game. */
+static int lobby_set_begin(void)
+{
+    const unsigned char op = MU_LOBBY_OP_SET_GAMES;
+    unsigned char games = 0;
+    unsigned int got = 0;
+    lobby.set_games = 0;
+    if (mu_slippi_cmd(MU_LOBBY_COMMAND, &op, 1, &games, 1, &got) != 0 || got != 1 || (games != 3 && games != 5)) return 0;
+    if (last_match.game_info[0x60] >= 26 || last_match.game_info[0x60 + 0x24] >= 26) {
+        OSReport("friends lobby: a set needs Melee's own fighters; a single game\n");
+        return 0;
+    }
+    lobby.set_games = games;
+    mu_ranked_set_reset();
+    mu_ranked_set_mut()->max_games = games;
+    OSReport("friends lobby: best of %d: to the stage bans\n", (int) games);
+    return 1;
 }
 
 /* 1 when the lobby owns this decide. */
@@ -2699,7 +2755,8 @@ static int lobby_css_decide(GameModeState* state)
             gm_SetNextGameModeStateId(MU_SLP_STATE_CSS);
         } else
 #endif
-        gm_SetNextGameModeStateId(MU_SLP_STATE_SPLASH);
+        if (lobby_set_begin()) gm_SetNextGameModeStateId(MU_SLP_STATE_GAME_SETUP);
+        else gm_SetNextGameModeStateId(MU_SLP_STATE_SPLASH);
     } else {
         gm_SetNextGameModeStateId(MU_SLP_STATE_CSS);
     }
@@ -2722,7 +2779,7 @@ static int lobby_sss_decide(GameModeState* state)
         lobby.curtain_refusals = lobby.view.refusal_seq;
         if (mu_lobby_send(start, sizeof start)) lobby.curtain = 1;
         else OSReport("friends lobby: start not sent\n");
-    } else if (!lobby.watching) {
+    } else if (!lobby.watching && lobby.view_ok && (lobby.view.mode & MU_LOBBY_M_STAGE_SELECT)) {
         const unsigned char closed[2] = { MU_LOBBY_OP_STAGE_SELECT, 0 };   /* the host backed out: the guests too */
         if (!mu_lobby_send(closed, sizeof closed)) OSReport("friends lobby: stage select close not sent\n");
     } else if (lobby.view_ok && (lobby.view.flags & MU_LOBBY_F_STARTED)) {
@@ -2846,6 +2903,10 @@ static void css_decide(GameModeState* state)
 static void sss_prep(GameModeState* state)
 {
     if (lobby.major) {
+        /* The lobby sends its own Start. A lock-in left armed by an earlier connect code entry (Slippi Direct, or one
+         * closed on this room's select) ran on the stage pick: a new Direct search replaced the room's connection, and
+         * the match never started (12-19: black screen, then back to the select, every time). */
+        mu_slippi_state()->callback = MU_SLP_CB_NONE;
         gmVsMelee_EnterSss(state, &lobby.vs);   /* the lobby select's own picks and Teams */
         return;
     }
@@ -2960,7 +3021,7 @@ static void vs_decide(GameModeState* state)
         }
         mu_slippi_cleanup_connections();   /* always disconnect after Party */
     }
-    if (slp.mode == MU_SLP_MODE_RANKED) {
+    if (slp.mode == MU_SLP_MODE_RANKED || lobby.set_games) {
         int result;
         /* CPU hook plays an ordinary local VS game; online results are captured
          * by report_game while LGL/stocks/percent still exist. */
@@ -2974,8 +3035,13 @@ static void vs_decide(GameModeState* state)
             last_match.connection_state == MU_SLP_MM_CONNECTION_SUCCESS,
             gmVsMelee_GetVsData()->start.rules.stkind);
         /* asm main.asm:617-741: only conclusive games score; a tie reuses cur_game. */
+        if (lobby.set_games && (me->outcome == 7 || last_match.connection_state != MU_SLP_MM_CONNECTION_SUCCESS))
+            result = MU_SETUP_SET_ABORTED;   /* L + R + A + START (or a lost link) leaves a Friends set: back to the room */
         if (result == MU_SETUP_NEXT_GAME || result == MU_SETUP_TIEBREAK) {
             next = MU_SLP_STATE_GAME_SETUP;
+        } else if (lobby.set_games) {
+            /* The room's own select, its connection parked there as after any match (lobby_css_prep). */
+            OSReport("friends lobby: the set is over (%d-%d)\n", mu_ranked_set()->score[0], mu_ranked_set()->score[1]);
         } else {
             u8 end_mode = result == MU_SETUP_SET_OVER ? 0 : 1;
             if (result == MU_SETUP_SET_OVER && mu_ranked_practice()) {
@@ -3020,7 +3086,7 @@ static void vs_decide(GameModeState* state)
         u32 who = won_last_game(local) ? 1 : 0;
         me->x0 = (me->x0 & 0x00FFFFFFu) | (who << 24);
         me->player_standings[0].is_big_loser = who ? 0 : 1;
-        if (slp.mode == MU_SLP_MODE_TEAMS || slp.mode == MU_SLP_MODE_RANKED) {
+        if (slp.mode == MU_SLP_MODE_TEAMS || slp.mode == MU_SLP_MODE_RANKED || lobby.set_games) {
             me->outcome = 0;
         }
     }
@@ -3219,7 +3285,7 @@ static void setup_decide(GameModeState* state)
         mu_ranked_setup_model()->status != MU_SETUP_COMPLETE) {
         u8 end_mode = 1;
         mu_online_abi_log("ranked setup: left before both seats finished it");
-        mu_slippi_cmd(0xC2, &end_mode, 1, NULL, 0, NULL);
+        if (!lobby.set_games) mu_slippi_cmd(0xC2, &end_mode, 1, NULL, 0, NULL);
         gm_SetNextGameModeStateId(MU_SLP_STATE_CSS);
         return;
     }

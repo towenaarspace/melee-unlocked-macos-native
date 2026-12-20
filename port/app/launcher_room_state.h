@@ -41,6 +41,11 @@ struct State {
   std::vector<PartyLine> chat;
   ::chat::wire::RateLimit party_sent{3,5000};
   std::map<std::string, ::chat::wire::RateLimit> party_received;
+#ifdef __APPLE__
+  // Keep the last completed handoff distinct from a new Start in this party.
+  std::string finished_arena;
+  std::set<std::string> game_members;
+#endif
   bool hosting() const { return connected && !me.empty() && me == host; }
   bool admitted_member(const std::string& id) const { return id == me || admitted.count(id) != 0; }
   bool can_start() const {
@@ -71,6 +76,11 @@ struct State {
     out.push_back(std::move(frame));
   }
   void describe(const std::string& to = {}) {
+#ifdef __APPLE__
+    // Once invited into the game, a member must return before another Start.
+    if (started && to != me && members.count(to) && game_members.insert(to).second)
+      members[to].ready = false;
+#endif
     send({{"kind", "mu-launcher-room"}, {"variant", variant}, {"name", name},
           {"arena", arena}, {"started", started}}, to);
   }
@@ -128,6 +138,11 @@ struct State {
                       player.value("user", fallback)};
       }
       members = std::move(roster);
+#ifdef __APPLE__
+      for (auto it = game_members.begin(); it != game_members.end();) {
+        if (!members.count(*it)) it = game_members.erase(it); else ++it;
+      }
+#endif
       for (auto it = party_received.begin(); it != party_received.end();) {
         if (!members.count(it->first)) it = party_received.erase(it); else ++it;
       }
@@ -174,6 +189,18 @@ struct State {
       connected = false;
       return false;
     }
+#ifdef __APPLE__
+    if (hosting() && kind == "mu-launcher-returned" && from != me && members.count(from) &&
+        admitted.count(from) && game_members.count(from) && valid_code(arena) &&
+        (started || finished_arena == arena) && data.count("arena") &&
+        data["arena"].is_string() && data["arena"] == arena) {
+      members[from].ready = true;
+      return false;
+    }
+    // Initial setup readiness is not proof a launched participant returned.
+    if (hosting() && kind == "mu-launcher-ready" && game_members.count(from) && data.value("ready", false))
+      return false;
+#endif
     if (hosting() && kind == "mu-launcher-ready" && members.count(from) && admitted.count(from)) {
       members[from].ready = data.value("ready", false);
       if (!members[from].ready) error = data.value("reason", std::string("A player is missing this version."));
@@ -183,6 +210,9 @@ struct State {
     const int proposed = data.value("variant", -1);
     const std::string target = data.value("arena", std::string());
     if (proposed < 0 || proposed > 3 || !valid_code(target)) return false;
+#ifdef __APPLE__
+    if (target == finished_arena && data.value("started", false)) return false;
+#endif
     // Start (owner 12-13: no more arena): the host's game opens a Friends room and its code replaces the placeholder
     // once, with "started"; any other change of room after configuration is refused.
     if (configured && (variant != proposed || (arena != target && !(data.value("started", false) && !started)))) return false;
@@ -194,8 +224,20 @@ struct State {
   }
   bool start() {
     if (!can_start()) return false;
+#ifdef __APPLE__
+    game_members.clear();
+#endif
     launching = true; launch_due = true; error.clear(); return true;
   }
+#ifdef __APPLE__
+  bool game_ended(const std::string& expected) {
+    if (!connected || (!started && !launching) || !valid_code(expected) || expected != arena) return false;
+    if (!hosting()) send({{"kind", "mu-launcher-returned"}, {"arena", arena}}, host);
+    finished_arena = arena;
+    launching = started = launch_due = false;
+    return true;
+  }
+#endif
   // Called after the host game has opened its Friends room (its code: friends_room). Guests then join it.
   void host_ready(const std::string& friends_room = {}) {
     if (!hosting() || !launching) return;

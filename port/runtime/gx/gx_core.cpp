@@ -14,6 +14,9 @@
 namespace gx { void settings_guest_options_frame(uint8_t menu, uint16_t selection, uint32_t buttons); }
 #endif
 #include "host.h"
+#ifdef __APPLE__
+#include "../../mac/thread_qos.h"
+#endif
 #include "sim_work.h"
 #include "audio.h"
 #include "native_pose_bridge.h"
@@ -562,6 +565,10 @@ class VertexDecodeWorker {
       static const bool verify = [] { const char* v = host::test_env::getenv("MELEE_TEST_DECODE_VERIFY"); return v && *v == '1'; }();
       verify_on_ = verify;
       thread_ = std::thread([this] {
+#ifdef __APPLE__
+        if (!host::test_env::getenv("MELEE_QOS_OFF"))
+          mac_host::interactive_thread_qos_once("vertex decode");
+#endif
 #ifdef _WIN32
         // The simulation thread waits for this one at the end of every frame, so it runs at the same
         // priority. At the default it was pushed aside by the render and re-pose threads (above normal)
@@ -602,6 +609,10 @@ class VertexDecodeWorker {
         for (int i = 0; i < 4000 && finished_seen_.load(std::memory_order_acquire) != target; ++i) {
 #if defined(_M_X64) || defined(__x86_64__)
           _mm_pause();
+#elif defined(__APPLE__) && defined(__aarch64__)
+          // Hint to the processor while checking the worker's completion. A
+          // scheduler yield here can deschedule the game thread for a tick.
+          __asm__ volatile("yield");
 #else
           std::this_thread::yield();
 #endif

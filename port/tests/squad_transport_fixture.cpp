@@ -33,19 +33,43 @@ void log(const char* fmt, ...) {
 }
 namespace test_env { const char* getenv(const char*) { return suppress_build ? "1" : nullptr; } }
 }
+namespace host::voice { struct Settings { bool enabled = false; }; Settings settings() { return {}; } }
+namespace gecko_session { std::vector<uint8_t> lock_message() { return {}; } }
+namespace screen_label { void show(const char*, double) {} }
+namespace host::voice { void set_voice_on(int, bool) {} }
+namespace controls {
+std::vector<std::vector<uint8_t>> before_selection(bool) { return {}; } bool advertise() { return false; } bool engine_supported() { return false; } }
+namespace chat { bool offered() { return false; } }
+namespace lcancel { bool automatic_active_online() { return false; } }
+namespace mu_plugin { bool media_loaded() { return false; } }
+bool test_no_frozen_stadium() { return false; }
 namespace gx { uint32_t shield_color_online() { return shield; } }
 namespace slippi::online {
 struct LocalBuild { bool mod_view = false, static_engine = false; std::string fingerprint, name; } build;
 const LocalBuild& local_build() { return build; }
 bool early_inputs_accept() { return early; }
 int session_mode() { return 1; }
+int session_mode_or_parked() { return session_mode(); }
+struct Config { bool direct_pause = true; int port_colour[2] = {-1, -1}; };
+Config config() { return {}; }
 std::string ranked_rules_digest(int) { return digest; }
+}
+namespace slippi {
+bool sb_stage_advertised() { return true; }
+bool added_fighters_advertised() { return true; }
 }
 using namespace slippi;
 
 using ENetPeer = _ENetPeer;
 class Capture {
  public:
+  std::atomic<bool> sent_no_pause_{false}, sent_voice_{false};
+  std::atomic<int> sent_port_colour_{0};
+  std::atomic<bool> yougame_peer_{true}, voice_off_said_{false};
+  std::atomic<int> remote_warmup_[REMOTE_PLAYER_MAX]{};
+  void SendGecko(const std::vector<uint8_t>&) { assert(false); }
+  void SendControls(const std::vector<uint8_t>&) { assert(false); }
+  void StartVoiceIfBoth() {}
   explicit Capture(uint8_t port, bool row, MuSquadSide own, bool friend_room = false) : player_idx_(port) {
     squad_search_ = row; squad_local_ = own; squad_friend_room_ = friend_room;
     port_inputs_->main = port;
@@ -206,6 +230,8 @@ static bool command(const uint8_t* p, unsigned n, std::vector<uint8_t>& reply) {
 }
 
 int main() {
+  constexpr uint8_t flags2 = MU_BUILD_CAPS2_FRIENDS_LOBBY | MU_BUILD_CAPS2_LOCAL_PARTNER |
+      MU_BUILD_CAPS2_GONE_OWN_FRAMES | MU_BUILD_CAPS2_ARENA | MU_BUILD_CAPS2_GECKO | MU_BUILD_CAPS2_WARMUP;
   // Complete production MU_BUILD bytes, every legacy caps/digest/shield combination.
   for (unsigned caps=0;caps<16;++caps) for (bool mod : {false,true}) for (bool has_shield : {false,true}) {
     early=(caps&1)!=0; online::build.static_engine=(caps&4)!=0;
@@ -222,7 +248,11 @@ int main() {
       if(caps&8) expected.insert(expected.end(),64,'a');
       expected.push_back(has_shield?1:0);
       if(has_shield) expected.insert(expected.end(),{0,0x12,0x34});
-      expected.push_back(MU_BUILD_CAPS2_FRIENDS_LOBBY | MU_BUILD_CAPS2_LOCAL_PARTNER | MU_BUILD_CAPS2_GONE_OWN_FRAMES);   // the second capability byte trails the shield
+      expected.push_back(flags2);
+      expected.push_back((row?1:0) | 0x0c | MU_BUILD_CAPS3_WARMUP | MU_BUILD_CAPS3_PAUSE_RULE | MU_BUILD_CAPS3_ARENA_FFA);
+      expected.insert(expected.end(),{0,0}); // both port colours are automatic
+      expected.push_back(MU_BUILD_CAPS4_ARENA_STAGE_PICK | MU_BUILD_CAPS4_FROZEN_STADIUM | MU_BUILD_CAPS4_LOBBY_RULES);
+      expected.push_back(MU_BUILD_CAPS5_MELEEVS | MU_BUILD_CAPS5_ADDED_FIGHTERS | MU_BUILD_CAPS5_SB_STAGE);
       assert(client.queue[0]==expected);
     }
   }
@@ -231,11 +261,11 @@ int main() {
   for (bool old : {false,true}) for (bool has_shield : {false,true}) {
     shield=has_shield?0x1001234:0;
     Capture a(0,false,side(4,14)),b(1,false,side(4,2)); a.SendBuild();
-    std::vector<uint8_t> bytes=a.queue[0]; if(old) bytes.pop_back();
+    std::vector<uint8_t> bytes=a.queue[0]; if(old) bytes.resize(bytes.size()-6);
     b.Deliver(bytes);
     int seen=0;
     for (const auto& rb : b.remote_build_) if (rb.received) {
-      ++seen; assert(rb.caps2==(old?0:(MU_BUILD_CAPS2_FRIENDS_LOBBY|MU_BUILD_CAPS2_LOCAL_PARTNER|MU_BUILD_CAPS2_GONE_OWN_FRAMES))); assert(rb.setup_hash==!old);
+      ++seen; assert(rb.caps2==(old?0:flags2)); assert(rb.setup_hash==!old);
       assert(mu_gone_own_frames_capable(rb.caps2)==!old);   // a peer that stops before the byte reads as absent
       assert(rb.shield_rgb==(has_shield?0x1001234u:0u));
     }

@@ -1,5 +1,9 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #include "updater.h"
+#ifdef __APPLE__
+#include "../../mac/update_mac.h"
+#include "../../mac/mac_desktop.h"
+#endif
 #include "updater_check_retry.h"
 #include "host.h"
 #ifndef NOMINMAX
@@ -269,16 +273,17 @@ bool release_url(const std::string& url) {
          url.rfind("https://github.com/hero88go/melee-unlocked/releases/download/", 0) == 0;
 }
 void rollback_message(const std::string& s) { std::lock_guard<std::mutex> lk(g_mutex); g_rollback_message = s; }
-// The release download for this platform: the Windows zip, or the Linux archive beside it.
+// The Mac updater replaces a signed app, and does not support side-by-side installs.
 #ifdef _WIN32
 constexpr const char* kPlatformAsset = "-win64.zip";
 constexpr bool kWindowsOnlyAssets = true;    // also MeleePort-<v>-win64.zip and the DLSS5-Experimental zip
+constexpr bool kPlatformInstalls = true;
 #elif defined(__APPLE__)
-// The Apple Silicon launcher (port/mac/launcher): releases carry no Mac launcher asset, so nothing matches and it
-// never downloads. The Linux archive it would otherwise pick installs Linux programs beside the Mac app.
-constexpr const char* kPlatformAsset = "-macos-arm64-launcher.zip";
+constexpr const char* kPlatformAsset = mac_update::asset_suffix;
 constexpr bool kWindowsOnlyAssets = false;
+constexpr bool kPlatformInstalls = false;   // the Linux .tar.gz and update.sh are never a Mac's
 #else
+constexpr bool kPlatformInstalls = true;
 constexpr const char* kPlatformAsset = "-linux-x86_64.tar.gz";
 constexpr bool kWindowsOnlyAssets = false;
 #endif
@@ -697,6 +702,9 @@ void check(const std::string& current_version, bool install_experimental) {
       if (!next.is_array() || next.empty()) break;
       for (const auto& r : next) list.push_back(r);
     }
+#ifdef __APPLE__
+    list = mac_update::stable_releases(list, release_url, asset_digest);
+#endif
     nlohmann::json j;
     std::vector<Download> catalog;
     if (list.is_array()) for (auto& r : list) {
@@ -717,7 +725,12 @@ void check(const std::string& current_version, bool install_experimental) {
         if (name == "MeleePort-" + tag + "-win64.zip") { d.root_name = "MeleePort-" + tag; d.legacy_url = url; d.legacy_size = a.value("size", size_t(0)); d.legacy_digest = asset_digest(a); d.release.legacy = true; }
         if (name == "MeleeUnlocked-" + tag + "-DLSS5-Experimental.zip") { d.experimental_url = url; d.experimental_size = a.value("size", size_t(0)); d.experimental_digest = asset_digest(a); d.release.experimental = true; }
       }
-      if (d.release.legacy || d.release.experimental) catalog.push_back(std::move(d));
+      if (d.release.legacy || d.release.experimental) {
+#ifdef __APPLE__
+        d.release.legacy = false;  // Keep release notes without offering an unsupported side-by-side install.
+#endif
+        catalog.push_back(std::move(d));
+      }
       if (!j.is_object()) j = r;
     }
     if (!j.is_object()) { set_message(check_retry::failed_text(200)); g_check_failed = true; g_state = State::Failed; return; }
@@ -745,6 +758,7 @@ void check(const std::string& current_version, bool install_experimental) {
     { std::lock_guard<std::mutex> lk(g_mutex); g_latest = tag; g_zip_url = zip; g_zip_size = zip_size; g_zip_digest = zip_digest; g_releases = std::move(catalog); }
     if ((newer(tag, g_current) || install_experimental) && !zip.empty()) { set_message(install_experimental ? "Installing experimental build: " + tag : "Update available: " + tag); g_state = State::UpdateAvailable; host::log("updater: version %s available (running %s)", tag.c_str(), g_current.c_str()); }
     else if (zip.empty() && install_experimental) { set_message("Experimental download missing from the latest release"); g_state = State::Failed; }
+    else if (!kPlatformInstalls && newer(tag, g_current)) { set_message(tag + " is out (no Mac download yet)"); g_state = State::UpToDate; }
     else { set_message("Up to date (" + g_current + ")"); g_state = State::UpToDate; }
   });
 }
@@ -808,6 +822,7 @@ std::string rollback_message() { std::lock_guard<std::mutex> lk(g_mutex); return
 std::string rollback_folder() { std::lock_guard<std::mutex> lk(g_mutex); return g_rollback_folder; }
 
 bool install_release(const std::string& version, bool experimental, const std::string& install_root) {
+  if (!kPlatformInstalls) { rollback_message("Other versions are not installed on a Mac yet."); return false; }
   if (!safe_version(version) || g_rollback_state == RollbackState::Downloading) return false;
   Download chosen; bool found = false;
   {
@@ -1071,7 +1086,14 @@ std::string relaunch_command() {
 #endif
 
 void download_and_install() {
+#ifdef __APPLE__
   if (g_state != State::UpdateAvailable) return;
+  if (mac_desktop::game_running()) {
+    set_message("Close the game before installing the update."); g_state = State::Failed; return;
+  }
+#else
+  if (g_state != State::UpdateAvailable || !kPlatformInstalls) return;
+#endif
   join();
 #ifdef __APPLE__
   mac_download_and_install();
@@ -1089,6 +1111,43 @@ void download_and_install() {
       set_message("Download is damaged (checksum does not match the release); try again"); g_state = State::Failed;
       host::log("updater: %zu bytes downloaded, SHA-256 does not match the release's", body.size()); return;
     }
+#ifdef __APPLE__
+    {
+      auto fail = [](const char* why) { set_message(why); g_state = State::Failed; };
+      if (digest.empty() || !newer(tag, g_current)) return fail("A newer Mac release with a checksum is required.");
+      const auto app = mac_update::current_app();
+      if (app.empty()) return fail("Run the launcher from its application bundle.");
+      std::string pattern = (app.parent_path() / ".mu-update-XXXXXX").string();
+      if (!mkdtemp(pattern.data())) return fail("Move the app to a writable Applications folder and retry.");
+      const std::filesystem::path stage(pattern);
+      const auto archive = stage / "download.zip";
+      std::error_code ec;
+      std::ofstream output(archive, std::ios::binary);
+      output.write(body.data(), body.size());
+      output.close();
+      const auto script = app / "Contents/Resources/update.sh";
+      const std::string cmd = "/bin/sh " + shell_quote(script.string()) + " " + shell_quote(app.string()) +
+          " " + shell_quote(pattern) + " " + shell_quote(tag) + " " + std::to_string(getpid());
+      set_message("Verifying the signed Mac application...");
+      if (!output || !archive_paths_safe(archive, "MeleeUnlocked.app") ||
+          std::system((cmd + " prepare").c_str()) != 0) {
+        std::filesystem::remove_all(stage, ec);
+        return fail("Mac update verification failed. The current app is unchanged.");
+      }
+      // A game may have started during the download or Gatekeeper check.
+      if (mac_desktop::game_running()) {
+        std::filesystem::remove_all(stage, ec);
+        return fail("Close the game before installing the update.");
+      }
+      if (std::system((cmd + " install </dev/null >" + shell_quote(pattern + "/install.log") + " 2>&1 &").c_str()) != 0) {
+        std::filesystem::remove_all(stage, ec);
+        return fail("Could not start the Mac updater. The current app is unchanged.");
+      }
+      g_state = State::ReadyToInstall;
+      host::request_exit(0);
+      return;
+    }
+#endif
     wchar_t exe[32768]{}; DWORD length = GetModuleFileNameW(nullptr, exe, 32768);
     if (!length || length >= 32768) { set_message("Cannot resolve application path"); g_state = State::Failed; return; }
     const auto directory = std::filesystem::path(exe).parent_path();

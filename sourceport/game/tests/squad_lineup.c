@@ -12,6 +12,7 @@
 #include <stdlib.h>
 #include <time.h>
 #include <mu_lobby_wire.h>
+#include <mu_squad_replay_wire.h>
 static int mu_lobby_css(void) { return 0; }
 static int mu_lobby_send(const unsigned char* p, unsigned n) { (void)p; (void)n; return 1; }
 bool gmSquad_LobbyChosen(void);
@@ -56,7 +57,15 @@ int mu_online_launch_query(void) { return fixture_launch_query; }
 int mu_slippi_command(u8 command, const u8* payload, unsigned int size,
                       u8* response, unsigned int capacity, unsigned int* got)
 {
-    assert(command == 0xEC && size == 2 && payload[0] == 8 && payload[1] <= 1);
+    if (command == MU_SQUAD_COMMAND && size && payload[0] == MU_SQUAD_OP_REPLAY_DESC) {
+        MuSquadReplay decoded;
+        assert(!response && !capacity && !got);
+        assert(size == 1 + MU_SQUAD_REPLAY_SIZE);
+        assert(mu_squad_replay_decode(payload + 1, size - 1, &decoded));
+        assert(decoded.stocks && !decoded.falcon_mask);
+        return 0;
+    }
+    assert(command == MU_SQUAD_COMMAND && size == 2 && payload[0] == MU_SQUAD_OP_REPLAY_MATCH && payload[1] <= 1);
     assert(!response && !capacity && !got);
     fixture_replay_squad = payload[1];
     return 0;
@@ -355,10 +364,10 @@ static void online_admission_test(void)
     gmSquad_OnlineChoose(false); fixture_host_support = true;
     gmSquad_OnlineChoose(true);
     s_allm_budget = MU_SQUAD_ONLINE_ALLM - 1; s_alla_budget = MU_SQUAD_ONLINE_ALLA;
-    assert(!gmSquad_OnlineBudget() && strstr(gmSquad_OnlineError(), "platform"));
+    assert(!gmSquad_OnlineBudget() && strstr(gmSquad_OnlineError(), "then a restart"));
     s_allm_budget = MU_SQUAD_ONLINE_ALLM;
     s_alla_budget = MU_SQUAD_ONLINE_ALLA - 1;
-    assert(!gmSquad_OnlineBudget() && strstr(gmSquad_OnlineError(), "platform"));
+    assert(!gmSquad_OnlineBudget() && strstr(gmSquad_OnlineError(), "then a restart"));
     s_alla_budget = MU_SQUAD_ONLINE_ALLA;
     s_disc_count = 0; budget_scanned = false; file_opens = 0; facts_sent = 0;
     begin = clock();

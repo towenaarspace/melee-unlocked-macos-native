@@ -411,6 +411,12 @@ const std::vector<uint16_t>& allowed_stages(int mode) {
                                          remix_ranked(mode), g_allowed_stages);
 }
 std::vector<PlayerSelections> g_overwrite_selections;
+uint32_t g_set_game = 0;   // a Friends set on this link: the ban screens finished so far (both machines count alike)
+// The running Friends match's set length (yougame_lobby_setup.h set_games), 0 for none.
+int friends_set_games() {
+  const auto lobby = yougame::friends_lobby();
+  return lobby.open && lobby.plan ? yougame::lobby::set_games(*lobby.plan) : 0;
+}
 std::string g_forced_error;
 // The match setup hash (mu_setup_hash.h) of the setup the game is offered now. Game thread only.
 struct SetupHashState {
@@ -759,6 +765,7 @@ void cleanup_connection(yougame::Leave why = yougame::Leave::Lost) {
   if (g_friends_lobby.armed && g_friends_lobby.dropped && !g_forced_error.empty()) g_friends_lobby.note = g_forced_error;
   g_forced_error.clear();
   g_overwrite_selections.clear();
+  g_set_game = 0;
   g_setup_hash = {};
   g_fighters_sent_client = nullptr;
   g_fighters_sent_key = 0;
@@ -2679,6 +2686,15 @@ void prepare_online_match_state(std::vector<uint8_t>& q) {
       }
     }
 #endif
+    bool room_all_same = room_teams_known;
+    {
+      int first = -1;
+      for (auto* s : ordered) {
+        if (!s->is_character_selected) continue;
+        if (first < 0) first = room_teams[s->player_idx];
+        else if (room_teams[s->player_idx] != first) room_all_same = false;
+      }
+    }
     setup_inputs = setup_inputs_hash(sent_selections, room_teams.data(), room_teams_known, setup_squad);
     // MeleeVS (Tag Battle): a peer that would play the same block as a plain 2v2 refuses the match here.
     if (lobby_plan && lobby_plan->rules.meleevs) setup_inputs = mu_fnv64_u8(setup_inputs, 0x7A);
@@ -2695,8 +2711,10 @@ void prepare_online_match_state(std::vector<uint8_t>& q) {
     for (auto* s : ordered) {
       if (!s->is_character_selected) continue;
       uint8_t team = teams ? s->team_id : 0;
-      if (room_teams_known) team = (uint8_t)room_teams[s->player_idx];
-      else if (teams && all_same_team) team = team_assign[s->player_idx];
+      // Everyone on one team (all red, ImpX 12-20: "the random teams thing"): the teams are dealt from the
+      // match's seed, as in Melee, both from the room's own teams and from the picks.
+      if (room_teams_known && !room_all_same) team = (uint8_t)room_teams[s->player_idx];
+      else if (teams && (room_teams_known ? room_all_same : all_same_team)) team = team_assign[s->player_idx];
       block[0x60 + s->player_idx * 0x24] = s->character_id;
       block[0x63 + s->player_idx * 0x24] = s->character_color;
       // Direct against Slippi Dolphin plays the retail game (build_verdict), but the select showed the
@@ -2788,6 +2806,7 @@ void prepare_online_match_state(std::vector<uint8_t>& q) {
     // the block: a machine that mapped other colours refuses the match, never plays a different one.
     const auto team_colors = yougame::lobby::doubles_colors(*lobby_plan, lobby_colors);
     int match_stage = lobby_plan->stage;
+    uint32_t set_seed = lobby_plan->seed;
     int frozen_alt = 0;   // B-1557: the code match's frozen Stadium mode, when every peer plays it
     if (lobby_plan->code_match) {
       // A code match: each person's own pick from the select (sent_selections, by port); the Pro AI seats
@@ -2863,21 +2882,31 @@ void prepare_online_match_state(std::vector<uint8_t>& q) {
       else if (picked.stage == 3 && picked_alt) host::log("slippi: frozen Pokemon Stadium picked, but a peer's build plays it unfrozen");
       for (int i = 0; i < 6; ++i) g_match_teams6[i] = i < picked.ports && picked.rules.teams ? picked.port[i].pick.team : -1;
       yougame::lobby::apply(picked, block.data(), block.size(), timer, g_lobby_costumes.data(), &team_colors);
+    } else if (g_set_game && g_overwrite_selections.size() >= 2 && yougame::lobby::set_games(*lobby_plan)) {
+      // A Friends set: the ban screens chose this game's stage and fighters (CMD_OVERWRITE_SELECTIONS).
+      yougame::lobby::SetPicks picks;
+      picks.stage = match_stage = g_overwrite_selections[0].stage_id;
+      picks.game = g_set_game;
+      for (int i = 0; i < 2; ++i) picks.port[i] = {g_overwrite_selections[i].character_id, g_overwrite_selections[i].character_color, 0};
+      const auto game = yougame::lobby::set_plan(*lobby_plan, picks);
+      yougame::lobby::apply(game, block.data(), block.size(), timer, g_lobby_costumes.data(), &team_colors);
+      set_seed = game.seed;
     } else {
       yougame::lobby::apply(*lobby_plan, block.data(), block.size(), timer, g_lobby_costumes.data(), &team_colors);
     }
-    rng_offset = lobby_plan->seed;
+    rng_offset = set_seed;
     // B-1557: a code match on the frozen Pokemon Stadium the people picked plays it frozen, when every peer's build
     // does the same (MU_BUILD_CAPS4_FROZEN_STADIUM: the mode is in the setup hash); otherwise it plays unfrozen.
     alt_stage_mode = lobby_plan->code_match && match_stage == 3 && frozen_alt ? (uint16_t)frozen_alt : 0;
     if (alt_stage_mode) host::log("slippi: arena room match plays the frozen Pokemon Stadium (mode %u)", (unsigned)alt_stage_mode);
     setup_inputs = yougame::lobby::inputs_hash(*lobby_plan);
+    if (g_set_game) setup_inputs = mu_fnv64_u32(setup_inputs, g_set_game);   // a peer still on the last game's bans waits
     setup_lobby = yougame::lobby::setup_digest(*lobby_plan);
     {
       static std::string last;
       char line[192];
       int len = std::snprintf(line, sizeof line, "match %s stage %d seed %08X friendly fire %s:", lobby_plan->match_id.c_str(),
-                              match_stage, lobby_plan->seed, lobby_plan->rules.friendly_fire ? "on" : "off");
+                              match_stage, set_seed, lobby_plan->rules.friendly_fire ? "on" : "off");
       for (int i = 0; i < lobby_plan->ports && len > 0 && len < (int)sizeof line; ++i)
         len += std::snprintf(line + len, sizeof line - len, " P%d %s char %u team %u", i + 1,
                              block[0x61 + i * 0x24] == 1 ? "cpu" : "human", block[0x60 + i * 0x24], block[0x69 + i * 0x24]);
@@ -2938,7 +2967,7 @@ void prepare_online_match_state(std::vector<uint8_t>& q) {
     if (assists) mu_assist_write_info(block.data(), assists);
     block[0xB] = x[0];   // item frequency, 0xFF none
     for (int i = 0; i < 8; ++i) block[0x20 + i] = x[1 + i];   // the item mask (StartMeleeRules x20)
-    const float ratio = 0.1f * (float)x[9];
+    const float ratio = 0.1f * (float)(x[9] & MU_LOBBY_RX_RATIO);
     uint32_t bits = 0;
     std::memcpy(&bits, &ratio, 4);
     for (int i = 0; i < 4; ++i) block[0x30 + i] = (uint8_t)(bits >> (24 - 8 * i));   // damage ratio (x30)
@@ -3709,8 +3738,8 @@ void chat_pump() {
     }
   }
   chat::test_tick();
-  if (lobby_chat && host::lobby_beta()) invite_friends::refresh();   // IN2's friends, ready before the page opens
-  if (lobby_chat && host::lobby_beta()) {   // this player's hand to the room (room_hands)
+  if (lobby_chat) invite_friends::refresh();   // IN2's friends, ready before the page opens
+  if (lobby_chat) {   // this player's hand to the room (room_hands); without the beta too (owner 12-19)
     std::lock_guard<std::mutex> lk(room_hands::g_mx);
     const uint64_t t = room_hands::now_ms();
     const bool moved = room_hands::g_mine_x != room_hands::g_sent_x || room_hands::g_mine_y != room_hands::g_sent_y;
@@ -4524,6 +4553,7 @@ bool lobby_settings_panel(std::vector<uint8_t>* out) {
   if (g_settings_panel.size() != 9 || !g_settings_panel[0] || !g_friends_lobby.armed) return false;
   *out = g_settings_panel;
   out->push_back(static_cast<uint8_t>(lobby_room_modifiers()));
+  out->push_back(static_cast<uint8_t>(g_friends_lobby.control ? g_friends_lobby.control->view().room_set : 0));
   return true;
 }
 static std::atomic<bool> g_lobby_controls_saved{false};   // the controller panel changed a setting: Settings saves it
@@ -5207,7 +5237,7 @@ static bool lobby_command(const uint8_t* p, uint32_t n, std::vector<uint8_t>& q)
     flags.note = lobby.note;
     flags.note_seq = lobby.note_seq;
     MuLobbyView v = lb::screen_view(cv, flags);
-    if (host::lobby_beta()) v.flags |= MU_LOBBY_F_BETA;   // the beta's room-screen pieces; off: 1.0.59's select
+    v.flags |= MU_LOBBY_F_BETA;   // the room screen's Rules, Lobby, Controls and invites: for everyone since 12-20 (the owner's picks)
     // Six doors only once seat 5 or 6 is taken (owner 12-05: the room opens with four), as the select builds them.
     g_six_door_lobby.store(v.seat_count == MU_LOBBY_SEATS && !(v.mode & MU_LOBBY_M_DOUBLES) &&
                                (v.seats[4].kind != MU_LOBBY_KIND_OPEN || v.seats[5].kind != MU_LOBBY_KIND_OPEN),
@@ -5218,6 +5248,12 @@ static bool lobby_command(const uint8_t* p, uint32_t n, std::vector<uint8_t>& q)
   if (op == MU_LOBBY_OP_COSTUMES) {   // this build's costume counts (validated 1-6 each): kept for every match
     std::copy(p + 1, p + 1 + MU_LOBBY_CHARS, g_lobby_costumes.begin());
     q.assign(1, 1);
+    return true;
+  }
+  if (op == MU_LOBBY_OP_SET_GAMES) {
+    const int games = friends_set_games();
+    if (games) yougame::friends::events.notice("Best of " + std::to_string(games) + ". Hold B on the stage bans to leave the set.", time_ms());
+    q.assign(1, (uint8_t)games);
     return true;
   }
   bool ok = false;
@@ -5653,6 +5689,11 @@ bool handle_command(uint8_t cmd, const uint8_t* payload, uint32_t payload_len, s
         s.is_stage_selected = true; s.stage_id = stage; s.player_idx = (uint8_t)i;
         g_overwrite_selections.push_back(s);
       }
+      if (const int games = friends_set_games()) {
+        ++g_set_game;
+        host::log("friends lobby: set (best of %d): bans done for game %u: stage %u, fighters %u and %u", games, g_set_game, (unsigned)stage,
+                  (unsigned)payload[3], (unsigned)payload[6]);
+      }
       return true;
     }
     case CMD_GP_COMPLETE_STEP:
@@ -5823,6 +5864,7 @@ bool handle_command(uint8_t cmd, const uint8_t* payload, uint32_t payload_len, s
           // session(), not active(): a game the app started over the local channel has no bridge
           // URL, so active() is false there and Ranked's setup would read "no rules" and quit.
           const char* refusal = yougame::session() ? local_matchmaking_error(0) : "not in YouGame mode";
+          if (friends_set_games()) { policy = yougame::ranked_policy::slippi_v1(); refusal = nullptr; }   // a Friends set: Slippi's own rules
           policy.available = refusal == nullptr;
           if (refusal) host::log("yougame: Ranked rules unavailable to the game: %s", refusal);
           q = yougame::ranked_policy::encode(policy);
@@ -5986,9 +6028,10 @@ bool handle_command(uint8_t cmd, const uint8_t* payload, uint32_t payload_len, s
         }
         return true;
       }
-      // 0x7B (lobby beta, owner 12-08): the Friends row opens this player's own room at once, as Create a room does.
+      // 0x7B: the Friends row opens this player's own room at once, as Create a room does (12-08 in the lobby beta,
+      // 12-19 without it too).
       if (payload_len >= 1 && payload[0] == 0x7B) {
-        q.assign(1, yg_page::on() && yg_page::create_room() ? 1 : 0);
+        q.assign(1, (yg_page::on() ? yg_page::create_room() : slippi::arena::friends_home_from_menu()) ? 1 : 0);
         return true;
       }
       if (payload_len >= 1 && payload[0] >= 0x70 && payload[0] <= 0x75) {

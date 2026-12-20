@@ -33,7 +33,7 @@ struct Frame {
   unsigned own_movement = 0, room_modifiers = 0;   // its values; locked: vanilla
   // LS2: the Lobby settings panel while open (the select's bytes, chat_overlay.cpp), privacy and host from the room
   bool settings_open = false, settings_public = false, settings_host = false;
-  unsigned char settings[10] = {};    // that select has six doors (a six-seat room): the doors' overlays place by six
+  unsigned char settings[11] = {};    // that select has six doors (a six-seat room): the doors' overlays place by six
   controls::CssLine room_consent;
   std::string consent_peer;
   struct RoomWait {

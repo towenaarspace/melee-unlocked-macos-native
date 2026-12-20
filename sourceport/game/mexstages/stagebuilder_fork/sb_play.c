@@ -113,10 +113,12 @@ static void sb_sss_label(char* out, size_t cap, const char* name)
     out[n] = '\0';
 }
 
-static void sb_sss_line(int line, const char* str, int lit)
+/* Colours from stage select's own frame (owner 12-20: plain white text there looked bad): its pale blue for the
+ * name and the list, a dimmer blue for hints, the gold of a highlighted pick for the row the D-Pad is on. */
+enum { SB_INK_NAME, SB_INK_HINT, SB_INK_PICK };
+static void sb_sss_line(int line, const char* str, int ink)
 {
-    static GXColor white = { 255, 255, 255, 255 };
-    static GXColor yellow = { 255, 220, 64, 255 };
+    static GXColor colours[3] = { { 196, 218, 255, 255 }, { 160, 184, 238, 255 }, { 255, 214, 72, 255 } };
     if (s_text == NULL || line > SB_SSS_ROWS + 2) {
         return;
     }
@@ -124,7 +126,7 @@ static void sb_sss_line(int line, const char* str, int lit)
         snprintf(s_shown[line], sizeof(s_shown[0]), "%s", str);
         HSD_SisLib_803A70A0(s_text, line, "%s", str[0] ? str : " ");
     }
-    HSD_SisLib_803A74F0(s_text, line, lit ? &yellow : &white);
+    HSD_SisLib_803A74F0(s_text, line, &colours[ink]);
 }
 
 static void sb_sss_draw(void)
@@ -150,9 +152,9 @@ static void sb_sss_draw(void)
         for (int i = 0; i < SB_SSS_ROWS + 3; i++) {
             float y, size;
             if (i == 0) {
-                y = SB_SSS_NAME_Y, size = 0.38f;
+                y = SB_SSS_NAME_Y, size = 0.32f;
             } else if (i == 1) {
-                y = SB_SSS_HINT_Y, size = 0.3f;
+                y = SB_SSS_HINT_Y, size = 0.26f;
             } else {
                 y = SB_SSS_LIST_Y - SB_SSS_ROW_H * (float) (i - 2), size = 0.3f;
             }
@@ -161,10 +163,10 @@ static void sb_sss_draw(void)
             s_shown[i][0] = '\0';
         }
     }
-    sb_sss_line(0, "Custom stage", s_hover || s_open);
+    /* As the retail stages: the tile's picture alone until the cursor is on it, then its name and what A does. */
     const char* notice = mu_slippi_on_online_sss() ? sb_online_notice() : "";
-    sb_sss_line(1, s_open ? "B  close" : (s_hover ? "A  pick a stage" : (notice[0] ? notice : "your exports")),
-                notice[0] && !s_open && !s_hover);
+    sb_sss_line(0, s_hover || s_open ? "Custom stage" : "", s_open ? SB_INK_PICK : SB_INK_NAME);
+    sb_sss_line(1, s_open ? "B  close" : (s_hover ? "A  open" : notice), notice[0] && !s_open && !s_hover ? SB_INK_PICK : SB_INK_HINT);
     for (int i = 0; i < SB_SSS_ROWS; i++) {
         const int at = s_top + i;
         if (!s_open) {
@@ -177,10 +179,10 @@ static void sb_sss_draw(void)
         } else {
             buf[0] = '\0';
         }
-        sb_sss_line(2 + i, buf, s_open && at == s_row && at < s_count);
+        sb_sss_line(2 + i, buf, s_open && at == s_row && at < s_count ? SB_INK_PICK : SB_INK_NAME);
     }
     /* more below */
-    sb_sss_line(SB_SSS_ROWS + 2, s_open && s_top + SB_SSS_ROWS < s_count ? "  more" : "", 0);
+    sb_sss_line(SB_SSS_ROWS + 2, s_open && s_top + SB_SSS_ROWS < s_count ? "  more" : "", SB_INK_HINT);
 }
 
 /* The icon's textures, in walk order. */

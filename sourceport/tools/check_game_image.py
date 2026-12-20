@@ -10,8 +10,9 @@ def image_range(data: bytes) -> tuple[int, int]:
         if data[4:6] != b'\x02\x01':
             raise ValueError('the native game must be a little-endian ELF64 library')
         header = struct.unpack_from('<16sHHIQQQIHHHHHH', data)
-        if header[1:3] != (3, 62):
-            raise ValueError('the native game must be an x86-64 ELF shared object')
+        # x86-64 (62) for Linux and the Intel Mac; AArch64 (183) for the native Apple silicon Mac.
+        if header[1] != 3 or header[2] not in (62, 183):
+            raise ValueError('the native game must be an x86-64 or AArch64 ELF shared object')
         phoff, phentsize, phnum = header[5], header[9], header[10]
         if phentsize < 56:
             raise ValueError('invalid ELF program header size')
@@ -37,6 +38,8 @@ def image_range(data: bytes) -> tuple[int, int]:
 
 
 def check(data: bytes, base: int, limit: int = 0x84000000) -> tuple[int, int]:
+    # The window keeps the console's low 32 bits; on arm64 macOS it sits at 1<<40 (port/mac/M2-arm64-probe.md).
+    limit |= base & ~0xFFFFFFFF
     start, end = image_range(data)
     if start != base:
         raise ValueError(f'game image base is 0x{start:x}; required 0x{base:x}')

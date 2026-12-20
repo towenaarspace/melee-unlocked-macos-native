@@ -3,8 +3,12 @@
 #include <stdint.h>
 
 /* A pointer slot in disc data (a .dat file): 4 bytes holding the real address, which sits below
- * 4 GB natively (MEM1 and the game image). */
+ * 4 GB natively (MEM1 and the game image), or at 1<<40 plus it on Apple silicon, where 0 stays null. */
+#if defined(__aarch64__)
+#define MEX_DP(slot) ((void *)((slot) ? ((uintptr_t)(unsigned int)(slot) | ((uintptr_t)1 << 40)) : (uintptr_t)0))
+#else
 #define MEX_DP(slot) ((void *)(uintptr_t)(unsigned int)(slot))
+#endif
 
 /* C library functions MexTK declares with the console int sizes: natively they go to wrappers
  * (native/tmce_runtime.c), so a 32-bit size never lands in a 64-bit size_t parameter. */

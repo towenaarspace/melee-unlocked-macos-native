@@ -48,6 +48,11 @@ struct State {
   // The Beta lobby (lobbybeta=1): your party, the public chat
   core::yglobby::Party party;
   core::yglobby::PublicChat chat;
+  bool chat_embedded = false;   // the Mac app: the chat is the SwiftUI one (SwiftChat.h); the page leaves its room
+  double rail_chat_h = 0;       // the chat tabs in the rail (dmstyle=1): the rail's list stops this far above the bottom
+#ifdef __APPLE__
+  int rooms_width = 425;
+#endif
   bool party_card() const { return beta && lobby.me_known; }   // the party card stands where the search box was
 };
 

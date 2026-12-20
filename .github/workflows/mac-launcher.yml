@@ -1,9 +1,9 @@
 # Builds and publishes the Apple Silicon launcher from main after each official release (port/mac/launcher/ci-release.sh).
 name: Mac launcher release
 
+# The schedule is paused: since official 1.1 the Mac app is one bundle with the Swift launcher (build_full.py),
+# and ci-release.sh still packages the separate Qt launcher. Run by hand until it publishes the new bundle.
 on:
-  schedule:
-    - cron: '23 */3 * * *'
   workflow_dispatch:
     inputs:
       dry_run:

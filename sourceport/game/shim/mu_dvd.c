@@ -48,7 +48,7 @@ static int mu_dvd_sb_file(const DVDFileInfo* fileInfo)
 }
 
 /* The disc header the console's boot loader copied to the start of MEM1; the host does the same. */
-struct DVDDiskID* DVDGetCurrentDiskID(void) { return (struct DVDDiskID*) (uintptr_t) 0x80000000u; }
+struct DVDDiskID* DVDGetCurrentDiskID(void) { return (struct DVDDiskID*) (MU_HI | 0x80000000u); }
 
 BOOL DVDFastOpen(s32 entrynum, DVDFileInfo* fileInfo)
 {

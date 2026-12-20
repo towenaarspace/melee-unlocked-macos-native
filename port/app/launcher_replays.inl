@@ -6,13 +6,19 @@
 #include <tuple>
 enum { ID_REPLAY_LIST=800, ID_REPLAY_BROWSE, ID_REPLAY_WATCH, ID_REPLAY_REFRESH, ID_REPLAY_BACK, ID_REPLAY_PREV, ID_REPLAY_NEXT, ID_REPLAY_ASPLAYED,
        ID_REPLAY_SEARCH, ID_REPLAY_SORT, ID_REPLAY_HIDESHORT, ID_REPLAY_QUEUE, ID_REPLAY_QUEUE_CLEAR, ID_REPLAY_SAVE, ID_REPLAY_LIVE, ID_REPLAY_FOLDER,
-       ID_REPLAY_HISTORY };
+       ID_REPLAY_HISTORY, ID_REPLAY_LUNAR };
 const UINT WM_APP_REPLAYS_LISTED = WM_APP + 20;   // lParam: heap ReplayScan*
 const UINT WM_APP_REPLAY_LOADED = WM_APP + 21;    // lParam: heap ReplayLoaded*
 const UINT WM_APP_REPLAYS_MORE = WM_APP + 22;     // lParam: heap ReplayScan* (the next replays, appended)
-HWND g_replays[17]{};            // list, browse, watch, refresh, back, prev, next, "as it was played",
+HWND g_replays[18]{};            // list, browse, watch, refresh, back, prev, next, "as it was played",
                                  // search, sort, "hide short games", watch queue, clear queue, "save replays",
-                                 // "watch live", "replay folder", "match history"
+                                 // "watch live", "replay folder", "match history", "upload to Lunar Melee"
+// Lunar Melee uploads (launcher_lunar.inl, included after this file).
+std::wstring lunar_mark(const std::filesystem::path& file, COLORREF* color);
+int lunar_menu_state(const std::filesystem::path& file, std::wstring* refused);
+void lunar_upload_one(const std::filesystem::path& file);
+void lunar_toggle();
+bool lunar_ask_key();
 HWND g_replay_stats=nullptr;     // the scrolling stats page
 std::atomic<bool> g_replay_compressing{false};   // "Compress all replays now" is running
 void compress_replay_folder(bool uncompress=false);
@@ -295,6 +301,17 @@ void replay_context_menu(int x, int y) {
   AppendMenuW(menu,MF_STRING,9,replay_is_fav(file)?L"Remove from favourites":L"Add to favourites");
   if(video_export_rendering()) AppendMenuW(menu,MF_STRING,8,L"Cancel video export");
   AppendMenuW(menu,MF_STRING,2,L"Delete (to the Recycle Bin)");
+  // Lunar Melee: with auto-upload off, one replay at a time; greyed once Lunar has it.
+  {
+    std::wstring refused;
+    const int lunar=lunar_menu_state(file,&refused);
+    if(lunar==0) AppendMenuW(menu,MF_STRING,11,launcher::lang::txw(L"Upload to Lunar Melee").c_str());
+    else if(lunar==1) AppendMenuW(menu,MF_STRING|MF_GRAYED,0,(launcher::lang::txw(L"In Lunar Melee")+L" \x2713").c_str());
+    else if(lunar==2) AppendMenuW(menu,MF_STRING|MF_GRAYED,0,launcher::lang::txw(L"Uploading to Lunar Melee...").c_str());
+    if(!refused.empty()) AppendMenuW(menu,MF_STRING|MF_GRAYED,0,launcher::lang::wide(launcher::lang::fill(launcher::lang::tx("Lunar refused it: {reason}"),launcher::lang::Args{{"reason",launcher::lang::utf8(refused)}})).c_str());
+    AppendMenuW(menu,MF_STRING|(g_lunar_upload?MF_CHECKED:MF_UNCHECKED),12,launcher::lang::txw(L"Upload to Lunar Melee after each match").c_str());
+    AppendMenuW(menu,MF_STRING,13,launcher::lang::txw(L"Lunar Melee upload key...").c_str());
+  }
   // .slpz (replay_slpz.h): the same replay 8 to 12 times smaller; this library and the game play both.
   AppendMenuW(menu,MF_SEPARATOR,0,nullptr);
   AppendMenuW(menu,MF_STRING|(g_compress_replays?MF_CHECKED:MF_UNCHECKED),3,L"Keep replays compressed (.slpz)");
@@ -304,7 +321,13 @@ void replay_context_menu(int x, int y) {
   AppendMenuW(menu,MF_STRING|(g_replay_compressing.load()?MF_GRAYED:0),6,L"Uncompress all replays now (.slp)");
   const int pick=TrackPopupMenu(menu,TPM_RETURNCMD|TPM_RIGHTBUTTON,pt.x,pt.y,0,g_main,nullptr);
   DestroyMenu(menu);
-  if(pick==1) {
+  if(pick==11) {
+    lunar_upload_one(file);
+  } else if(pick==12) {
+    lunar_toggle();
+  } else if(pick==13) {
+    lunar_ask_key();
+  } else if(pick==1) {
     const std::wstring args=L"/select,\""+file.wstring()+L"\"";
     ShellExecuteW(g_main,L"open",L"explorer.exe",args.c_str(),nullptr,SW_SHOWNORMAL);
   } else if(pick==2) {
@@ -731,7 +754,7 @@ void replay_layout() {
   // Typing must not reach a search box that is no longer shown.
   if(!list&&g_replays[8]&&GetFocus()==g_replays[8]) SetFocus(g_main);
   if(g_replays[0]) ShowWindow(g_replays[0],list&&!g_replay_visible.empty()?SW_SHOW:SW_HIDE);
-  for(int i:{1,3,8,9,10,13,14,15,16}) if(g_replays[i]) ShowWindow(g_replays[i],list?SW_SHOW:SW_HIDE);
+  for(int i:{1,3,8,9,10,13,14,15,16,17}) if(g_replays[i]) ShowWindow(g_replays[i],list?SW_SHOW:SW_HIDE);
   for(int i:{4,5,6}) if(g_replays[i]) ShowWindow(g_replays[i],stats?SW_SHOW:SW_HIDE);
   if(g_replays[7]) { ShowWindow(g_replays[7],on?SW_SHOW:SW_HIDE); replay_trace_changed(); }
   if(g_replay_stats) ShowWindow(g_replay_stats,stats?SW_SHOW:SW_HIDE);
@@ -1203,7 +1226,18 @@ void draw_replay_card(DRAWITEMSTRUCT* item,HDC dc) {
   if(auto d=replay_duration(replay);!d.empty()) detail+=L"     \x23F1 "+d;
   if(!replay.stage.empty()) detail+=L"     \x25B2 "+widen(replay.stage);
   draw_text(dc,detail,RECT{card.left+S(16),card.top+S(48),card.right-S(200),card.bottom-S(8)},replay_font(12,FW_NORMAL),RGB(0xC4,0xCD,0xDD),DT_LEFT|DT_VCENTER|DT_SINGLELINE|DT_END_ELLIPSIS);
-  draw_text(dc,replay.path.filename().wstring(),RECT{card.right-S(260),card.top+S(48),card.right-S(16),card.bottom-S(8)},replay_font(11,FW_NORMAL),C_DIM,DT_RIGHT|DT_VCENTER|DT_SINGLELINE|DT_END_ELLIPSIS);
+  // Lunar Melee: a mark right of the file name while it waits, once Lunar has it, or when Lunar refused it.
+  int name_right=card.right-S(16);
+  {
+    COLORREF lunar_color=C_DIM;
+    const std::wstring mark=lunar_mark(g_replay_files[index],&lunar_color);
+    if(!mark.empty()) {
+      HGDIOBJ was=SelectObject(dc,replay_font(11,FW_SEMIBOLD)); SIZE size{}; GetTextExtentPoint32W(dc,mark.c_str(),(int)mark.size(),&size); SelectObject(dc,was);
+      draw_text(dc,mark,RECT{name_right-size.cx-S(2),card.top+S(48),name_right,card.bottom-S(8)},replay_font(11,FW_SEMIBOLD),lunar_color,DT_RIGHT|DT_VCENTER|DT_SINGLELINE);
+      name_right-=size.cx+S(14);
+    }
+  }
+  draw_text(dc,replay.path.filename().wstring(),RECT{card.right-S(260),card.top+S(48),name_right,card.bottom-S(8)},replay_font(11,FW_NORMAL),C_DIM,DT_RIGHT|DT_VCENTER|DT_SINGLELINE|DT_END_ELLIPSIS);
   // The queue badge: this replay's place in the watch queue, or an empty ring with a plus to add it.
   const int place=replay_queue_place(g_replay_files[index]), radius=(queue.right-queue.left)/2;
   const bool hq=hot&&g_replay_hot_zone==3;
@@ -1623,8 +1657,9 @@ void paint_replay_tick(HWND h,HDC target) {
   vgrad(dc,r,content_bg_at(wr.top),content_bg_at(wr.bottom));
   RECT box{r.left+S(1),r.top+S(5),r.left+S(17),r.top+S(21)};
   round_rect(dc,box,3,C_FIELD,C_FIELD,C_BTN_BORDER);
-  const bool save=GetDlgCtrlID(h)==ID_REPLAY_SAVE;
-  if(save?g_save_replays:g_replay_hide_short) {
+  const int id=GetDlgCtrlID(h);
+  const bool save=id==ID_REPLAY_SAVE, lunar=id==ID_REPLAY_LUNAR;
+  if(save?g_save_replays:lunar?g_lunar_upload:g_replay_hide_short) {
     HPEN pen=CreatePen(PS_SOLID,S(2),C_ACC_HI); HGDIOBJ old_pen=SelectObject(dc,pen);
     MoveToEx(dc,box.left+S(3),box.top+S(8),nullptr);
     LineTo(dc,box.left+S(7),box.bottom-S(4));
@@ -1632,7 +1667,7 @@ void paint_replay_tick(HWND h,HDC target) {
     SelectObject(dc,old_pen); DeleteObject(pen);
   }
   RECT label=r; label.left+=S(24);
-  draw_text(dc,save?launcher::lang::txw(L"Save replays"):std::wstring(L"Hide short games"),label,g_font_small,C_DIM,DT_LEFT|DT_SINGLELINE|DT_VCENTER);
+  draw_text(dc,save?launcher::lang::txw(L"Save replays"):lunar?launcher::lang::txw(L"Upload to Lunar Melee"):std::wstring(L"Hide short games"),label,g_font_small,C_DIM,DT_LEFT|DT_SINGLELINE|DT_VCENTER);
   BitBlt(target,0,0,r.right,r.bottom,dc,0,0,SRCCOPY);
   SelectObject(dc,old); DeleteObject(b); DeleteDC(dc);
 }
@@ -1667,6 +1702,8 @@ void create_replay_controls() {
   g_replays[10]=make(tick.lpszClassName,L"",0,754,93,206,24,ID_REPLAY_HIDESHORT);
   // Off: matches record into a scratch folder the launcher empties before the next launch (replay_dir_for_game).
   g_replays[13]=make(tick.lpszClassName,L"",0,456,627,200,24,ID_REPLAY_SAVE);
+  // Lunar Melee auto-upload (launcher_lunar.inl): on the top row, between the title and Match history.
+  g_replays[17]=make(tick.lpszClassName,L"",0,430,31,210,24,ID_REPLAY_LUNAR);
   // The queue's buttons, under "Watch Replay". Shown while something is queued (replay_buttons).
   g_replays[11]=make(L"BUTTON",L"",BS_OWNERDRAW,808,662,150,30,ID_REPLAY_QUEUE);
   g_replays[12]=make(L"BUTTON",L"Clear queue",BS_OWNERDRAW,698,662,102,30,ID_REPLAY_QUEUE_CLEAR);

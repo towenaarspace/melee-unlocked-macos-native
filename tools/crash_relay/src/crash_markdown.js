@@ -5,6 +5,7 @@ export const MAX_MARKDOWN_BYTES = 1536 * 1024;
 const MAX_ZIP_BYTES = 8 * 1024 * 1024;
 const TEXT_FILES = new Map([
   ["melee_port_crash.txt", 256 * 1024],
+  ["melee_port.stderr.log", 256 * 1024],
   ["melee_port.log", 512 * 1024],
   // The session before the last one: a problem is often reported after the game was started again.
   ["melee_port.prev.log", 384 * 1024],

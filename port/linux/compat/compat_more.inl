@@ -183,9 +183,6 @@ BOOL CancelWaitableTimer(HANDLE timer) {
 #include <execinfo.h>
 #if defined(__x86_64__) || defined(__i386__)
 #include <x86intrin.h>
-#elif !defined(MU_ARM64_RDTSC_DEFINED)
-#define MU_ARM64_RDTSC_DEFINED
-inline uint64_t __rdtsc() { uint64_t v; __asm__ volatile("mrs %0, cntvct_el0" : "=r"(v)); return v; }
 #endif
 void* NtCurrentTeb() {
   thread_local NT_TIB tib{};

@@ -159,6 +159,13 @@ void run(bool public_room, bool creating) {
     HINTERNET socket = WinHttpWebSocketCompleteUpgrade(upgrade.handle, 0);
     if (!socket) throw std::runtime_error("YouGame refused the room connection.");
     live_socket = socket;
+#ifdef __APPLE__
+    // The upgrade's one-second read timeout would disconnect a quiet party.
+    // Closing the handle on leave wakes the receiver even when nobody sends.
+    DWORD idle_timeout = 0;
+    if (!WinHttpSetOption(socket, WINHTTP_OPTION_RECEIVE_TIMEOUT, &idle_timeout, sizeof idle_timeout))
+      throw std::runtime_error("Could not configure the YouGame room connection.");
+#endif
     RoomReader reader(socket);
     uint64_t launch_at = 0;
     while (!stopping) {
@@ -167,7 +174,18 @@ void run(bool public_room, bool creating) {
       for (int action : actions) {
         if (action == 1) {
           std::lock_guard<std::mutex> lock(mutex);
-          if (state.start()) launch_at = GetTickCount64();
+          if (state.start()) {
+#ifdef __APPLE__
+            // Each subsequent Start needs a fresh arena. A delayed ready
+            // file or a repeated room description belongs to the last game.
+            if (!state.finished_arena.empty() && state.arena == state.finished_arena) {
+              state.arena = yougame::new_room_code();
+              if (!valid_code(state.arena) || state.arena == state.finished_arena)
+                throw std::runtime_error("Could not create a new game room.");
+            }
+#endif
+            launch_at = GetTickCount64();
+          }
         } else if (action == 2) {
           const State view = current();
           // The picker may wait for a person. Keep receiving room probes while it is open.
@@ -194,10 +212,30 @@ void run(bool public_room, bool creating) {
         if (!reason.empty()) throw std::runtime_error(reason);
         callbacks.launch(plan.variant, plan.arena, hosting, hosting ? ready_file : std::string());
       }
+#ifdef __APPLE__
+      if (!plan.launching) launch_at = 0;   // game closed before writing its ready file
+#endif
       if (launch_at) {
         // Owner 12-13: Start opens a Friends room in the host's game (no arena). Its code, once the game hosts it,
         // goes to every member, whose launcher opens their game into it.
-        const std::string code = callbacks.hosted_room ? callbacks.hosted_room() : std::string();
+        std::string code = callbacks.hosted_room ? callbacks.hosted_room() : std::string();
+#ifdef __APPLE__
+        // The Mac game reports its arena through the ready file passed to --launcher-arena.
+        // Wait for the complete code from this launch before starting any guests.
+        if (!callbacks.hosted_room && valid_code(plan.arena)) {
+          const auto path = std::filesystem::u8path(ready_file);
+          std::error_code ec;
+          if (std::filesystem::is_regular_file(std::filesystem::symlink_status(path, ec))) {
+            std::ifstream ready(path, std::ios::binary);
+            char bytes[13];  // at most 12 code characters and one extra to reject longer inputs
+            ready.read(bytes, sizeof bytes);
+            if (ready.eof() && std::string(bytes, ready.gcount()) == plan.arena) {
+              code = plan.arena;
+              std::filesystem::remove(path, ec);
+            }
+          }
+        }
+#endif
         if (valid_code(code)) {
           { std::lock_guard<std::mutex> lock(mutex); state.host_ready(code); }
           rtrace("start: the host's game holds Friends room " + code);
@@ -214,6 +252,10 @@ void run(bool public_room, bool creating) {
         const auto d = frame.find("d");
         const bool private_line = type == "msg" && d != frame.end() && d->is_object() &&
             d->value("kind", std::string()) == "mu-launcher-party-chat";
+#ifdef __APPLE__
+        if (d != frame.end() && d->is_object() && d->count("pass")) rtrace("party admission received");
+        else
+#endif
         rtrace(private_line ? "party chat received" : "frame " + frame.dump().substr(0, 300));
       }
       { std::lock_guard<std::mutex> lock(mutex); configuration = state.receive(frame, clock_ms()); }
@@ -264,6 +306,13 @@ void open(const std::string& code, int variant, bool public_room, int privacy, c
   notify();
 }
 void start() { std::lock_guard<std::mutex> lock(mutex); commands.push_back(1); }
+#ifdef __APPLE__
+void game_ended(const std::string& arena) {
+  bool changed;
+  { std::lock_guard<std::mutex> lock(mutex); changed = state.game_ended(arena); }
+  if (changed) notify();
+}
+#endif
 void allow(const std::string& user) {
   std::lock_guard<std::mutex> lock(mutex);
   if (!user.empty()) state.invited.insert(State::lower(user));

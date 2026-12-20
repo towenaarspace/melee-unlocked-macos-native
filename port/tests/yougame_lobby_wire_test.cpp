@@ -101,7 +101,15 @@ int main() {
   state["searching"] = true; CHECK(decode(state).state.searching);
   state["mode"] = "unknown"; CHECK(decode(state).why);
   state = state_json(); state.erase("friends"); CHECK(decode(state).why);
-  state = state_json(); state["seats"].erase(5); CHECK(decode(state).why);
+  state = state_json();
+  for (int n = 5; n >= 2; --n) {
+    state["seats"].erase(n);
+    auto smaller = decode(state);
+    CHECK(!smaller.why && smaller.op == Op::State && smaller.state.size == n);
+  }
+  state["seats"].erase(1); CHECK(decode(state).why);
+  state = state_json(); state["seats"].push_back({{"seat", 6}, {"kind", "open"}});
+  CHECK(decode(state).why);
   state = state_json(); state["seats"][1] = {{"seat", 1}, {"kind", "local"}, {"owner", "old-a"}, {"localIndex", 1}};
   CHECK(decode(state).state.seats[1].kind == Kind::Local);
   Session::Options options; options.me = "home-a"; options.mode = "doubles"; options.party_home = true; options.ranked = true;

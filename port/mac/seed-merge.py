@@ -13,7 +13,8 @@ import struct
 import sys
 
 MAGIC = 0x3150524C47505847  # "GXPGLRP1"
-SUBDIR = "gx-gl410-v2-s1"
+# The scale's cache folder: gx-gl410-v2-s<N> (MELEE_SEED_SCALE, default 1); each internal scale has its own.
+SUBDIR = "gx-gl410-v2-s" + os.environ.get("MELEE_SEED_SCALE", "1")
 
 
 def fnv1a64(data: bytes) -> int:

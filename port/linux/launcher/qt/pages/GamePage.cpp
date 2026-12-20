@@ -156,7 +156,12 @@ void GamePage::paintEvent(QPaintEvent*) {
   // PLAY.
   {
     const QRectF r(CX, 134, CW, 62);
+#ifdef __APPLE__
+    // First run uses the same Play button to open the disc picker.
+    const bool can = !s.playing;
+#else
     const bool can = !s.iso.isEmpty() && !s.playing;
+#endif
     skin::button(p, r, s.playing ? L10(QStringLiteral("Running")) : L10(QStringLiteral("PLAY")), true, down(G_PLAY), !can);
     if (can) hit(r, G_PLAY);
   }
@@ -247,7 +252,7 @@ void GamePage::paintEvent(QPaintEvent*) {
       c = kClassicWarn;
     } else if (s.game_missing) {
 #ifdef __APPLE__
-      note = QStringLiteral("Melee Unlocked for Mac (MeleeUnlocked.app) is not installed. Put MeleeUnlocked.app in your Applications folder.");
+      note = L10(QStringLiteral("The game is missing from this app. Extract the full release archive again."));
 #else
       note = QStringLiteral("melee_source is missing from the game folder, so the Source Port cannot start. Extract the whole release archive again.");
 #endif
@@ -281,8 +286,26 @@ void BuildPage::paintEvent(QPaintEvent*) {
           QRectF(CX, 140, CW, 48), font12(), P.text2);
   if (state_.vanilla) paint_own_code(p, 196);
   hline(p, CX, 240, CW, P.line_strong);
+#ifdef __APPLE__
+  line(p, state_.version_words, QRectF(CX, 250, CW, 20), font12(), state_.version_dot);
+  const QRectF update(CX, 280, 180, 32), notes(CX + 190, 280, 138, 32), versions(CX + 338, 280, 148, 32);
+  skin::button(p, update, state_.update_label, false, down(G_UPDATE), !state_.update_enabled);
+  skin::button(p, notes, L10(QStringLiteral("What's new")), false, down(G_WHATS_NEW), false);
+  skin::button(p, versions, L10(QStringLiteral("Choose version...")), false, down(G_CHOOSE_VERSION), false);
+  if (state_.update_enabled) hit(update, G_UPDATE);
+  hit(notes, G_WHATS_NEW);
+  hit(versions, G_CHOOSE_VERSION);
+  const QRectF automatic(CX + 1, 330, 16, 16);
+  fill_box(p, automatic.x(), automatic.y(), 16, 16, 3, field());
+  line_box(p, automatic.x(), automatic.y(), 16, 16, 3, P.line_strong);
+  if (state_.auto_update) tick(p, automatic);
+  line(p, L10(QStringLiteral("Install updates automatically")), QRectF(CX + 24, 327, CW - 24, 22), font12(), P.text);
+  hit(QRectF(CX, 327, CW, 22), G_AUTO_UPDATE);
+  line(p, state_.status, QRectF(CX, 365, CW, 22), font11(), P.text2);
+#else
   wrapped(p, L10(QStringLiteral("The Static Recomp (Legacy) and its Build tools are part of the Windows launcher only.")),
           QRectF(CX, 252, CW, 32), font11(), P.dim);
+#endif
 }
 
 }  // namespace pages

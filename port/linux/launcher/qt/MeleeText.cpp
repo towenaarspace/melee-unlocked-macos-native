@@ -68,14 +68,28 @@ double fallback_width(const QString& s, double n) { return QFontMetricsF(fallbac
 void refresh() { g_art.reset(); }
 
 double width(const QString& s0, double n) {
+#ifdef __APPLE__
+  return literal_width(theme::L10(s0), n);
+}
+double literal_width(const QString& s, double n) {
+#else
   const QString s = theme::L10(s0);
+#endif
   if (drawable(s)) return std::ceil(line_width(s, cell_of(n)));
   return fallback_width(s, n);
 }
 
 void draw(QPainter& p, const QString& s0, double x, double y, double n, const QColor& c, double maxw, double skew,
           Qt::Alignment align) {
+#ifdef __APPLE__
+  draw_literal(p, theme::L10(s0), x, y, n, c, maxw, skew, align);
+}
+void draw_literal(QPainter& p, const QString& s, double x, double y, double n, const QColor& c, double maxw,
+                  double skew, Qt::Alignment align) {
+  const auto width = literal_width;
+#else
   const QString s = theme::L10(s0);
+#endif
   // Too long for its room: smaller (down to 60%, centred where it was) before it is ever cut short.
   if (maxw > 0 && width(s, n) > maxw) {
     double k = n;

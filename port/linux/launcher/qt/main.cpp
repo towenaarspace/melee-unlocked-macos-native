@@ -132,7 +132,9 @@ int main(int argc, char** argv) {
     } else {
       window.show();
     }
-    desktop_entry::refresh();
+#ifndef __APPLE__
+    desktop_entry::refresh();   // Linux: the .desktop file and the meleeunlocked: handler (the Mac app's are in its Info.plist)
+#endif
     code = app.exec();
   }
   // The beta switch: start this launcher again once the window is gone.
