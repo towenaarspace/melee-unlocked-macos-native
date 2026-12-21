@@ -28,6 +28,7 @@
 #include <mutex>
 #include <sys/stat.h>
 #include <string>
+#include <thread>
 #include <vector>
 
 namespace host {
@@ -74,6 +75,9 @@ std::atomic<bool> g_reconfigure{false};
 std::atomic<int> g_reconfigure_mode{0}, g_reconfigure_ms{0};
 std::atomic<int64_t> g_last_push_ns{0};   // when the game last handed over a block
 std::atomic<uint32_t> g_match_target_ms{0}, g_grows{0}, g_menu_grows{0};
+// Headphones in or out: the system output changed. A thread reopens the device for it (its own buffer size and
+// Auto memory) while the game's blocks are dropped, so the game thread never waits on CoreAudio.
+std::atomic<bool> g_reopening{false};
 
 // Callback state (audio thread only).
 double g_phase = 0.0, g_rate = 1.0, g_fill_average = 0.0, g_skew = 0.0;
@@ -393,6 +397,16 @@ void audio_close() {
 }
 
 static void push_ordered(const uint8_t* samples, size_t bytes, bool little_endian) {
+  if (g_reopening.load(std::memory_order_acquire)) return;
+  if (g_device && g_follows_default && mac_audio::system_output_changed()) {
+    g_reopening.store(true, std::memory_order_release);
+    std::thread([] {
+      log("audio: the system output changed; reopening");
+      audio_reset_stream();
+      g_reopening.store(false, std::memory_order_release);
+    }).detach();
+    return;
+  }
   if (!g_open || g_muted.load(std::memory_order_relaxed)) return;
   for (size_t off = 0; off + BLOCK_BYTES <= bytes; off += BLOCK_BYTES) {
     int16_t converted[BLOCK_BYTES / 2];

@@ -4,12 +4,27 @@
 #include <AudioToolbox/AudioToolbox.h>
 #include <CoreAudio/CoreAudio.h>
 #include <algorithm>
+#include <atomic>
+#include <dispatch/dispatch.h>
 #include <cstdio>
 
 namespace mac_audio {
 namespace {
 AudioComponentInstance g_unit = nullptr;
 RenderFn g_render = nullptr;
+std::atomic<bool> g_output_changed{false};
+bool g_listening = false;
+const AudioObjectPropertyAddress kDefaultOutput{kAudioHardwarePropertyDefaultOutputDevice,
+                                                kAudioObjectPropertyScopeGlobal, kAudioObjectPropertyElementMain};
+// On a queue of its own: a plain listener is told on the main thread's run loop, which the game's main-thread
+// renderer does not give it.
+dispatch_queue_t listener_queue() {
+  static dispatch_queue_t queue = dispatch_queue_create("melee.audio.output-change", DISPATCH_QUEUE_SERIAL);
+  return queue;
+}
+const AudioObjectPropertyListenerBlock kDefaultOutputListener = ^(UInt32, const AudioObjectPropertyAddress*) {
+  g_output_changed.store(true, std::memory_order_release);
+};
 
 std::string from_cf(CFStringRef s) {
   if (!s) return {};
@@ -164,11 +179,23 @@ bool open(const std::string& uid, uint32_t want_period_frames, RenderFn render, 
   if (status != noErr) return fail(error, "cannot start the output unit", status);
   status = AudioOutputUnitStart(g_unit);
   if (status != noErr) { AudioUnitUninitialize(g_unit); return fail(error, "cannot start playback", status); }
+  if (result.follows_default && !g_listening) {
+    g_output_changed.store(false);
+    g_listening = AudioObjectAddPropertyListenerBlock(kAudioObjectSystemObject, &kDefaultOutput, listener_queue(),
+                                                      kDefaultOutputListener) == noErr;
+  }
   if (opened) *opened = result;
   return true;
 }
 
+bool system_output_changed() { return g_output_changed.exchange(false, std::memory_order_acq_rel); }
+
 void close() {
+  if (g_listening) {
+    AudioObjectRemovePropertyListenerBlock(kAudioObjectSystemObject, &kDefaultOutput, listener_queue(),
+                                           kDefaultOutputListener);
+    g_listening = false;
+  }
   if (!g_unit) return;
   AudioOutputUnitStop(g_unit);
   AudioUnitUninitialize(g_unit);

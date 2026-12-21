@@ -37,4 +37,8 @@ struct Opened {
 bool open(const std::string& uid, uint32_t want_period_frames, RenderFn render, Opened* opened, std::string* error);
 void close();
 
+// True once after the system output changed while the opened unit follows it. The unit moves on its own, but
+// keeps the old device's buffer size and the caller's numbers: reopen to set them up for the new device.
+bool system_output_changed();
+
 }  // namespace mac_audio
