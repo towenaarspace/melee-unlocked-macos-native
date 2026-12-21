@@ -291,8 +291,17 @@ struct ModsPage: View {
     let m = store.mods
     VStack(spacing: 0) {
       List {
+        let cards = m["cards"].a.indices.map { m["cards"][$0] }
+        let looks = cards.filter { macLookIDs.contains($0["id"].s) }
+        if !looks.isEmpty {
+          // Fork: Animelee and Diet Melee (mac_looks.inl), applied at Play. One look is active at a time.
+          Section(L("Looks")) {
+            ForEach(looks.indices, id: \.self) { k in ModCard(c: looks[k]) }
+          }
+        }
         Section(L("Get downloads each mod from its official release and builds it from your own Melee disc.")) {
-          ForEach(m["cards"].a.indices, id: \.self) { k in ModCard(c: m["cards"][k]) }
+          let rest = cards.filter { !macLookIDs.contains($0["id"].s) }
+          ForEach(rest.indices, id: \.self) { k in ModCard(c: rest[k]) }
         }
         if !m["own"].a.isEmpty {
           Section(L("Your own files")) {
@@ -332,6 +341,23 @@ struct ModsPage: View {
     }
   }
 }
+/// Fork: the Mac looks (mac_looks.inl), whose Import takes a patch archive and whose Remove deletes a built disc.
+let macLookIDs: Set<String> = ["animelee", "animelee-dbz", "diet-classic", "diet-64", "diet-crystal"]
+@MainActor func pressMod(_ c: J, _ slot: Int) {
+  let id = c["id"].s
+  if macLookIDs.contains(id) && slot == 1 {
+    if let p = pickFile(L("Choose the official patch archive"), ["zip", "gz", "tgz"]) { Core.act("mod_import_look", ["s": id, "path": p]) }
+    return
+  }
+  if macLookIDs.contains(id) && slot == 2 {
+    let a = NSAlert()
+    a.messageText = L("Remove look")
+    a.informativeText = String(format: L("Remove %@ from this Mac? Your original ISO and saves will stay in place."), c["name"].s)
+    a.addButton(withTitle: L("Remove")); a.addButton(withTitle: L("Cancel"))
+    if a.runModal() != .alertFirstButtonReturn { return }
+  }
+  Core.act("mod_press", ["s": id, "n": slot])
+}
 struct ModCard: View {
   let c: J
   var body: some View {
@@ -356,9 +382,9 @@ struct ModCard: View {
           let b = c[key]
           if b["shown"].b {
             if b["accent"].b {
-              Button(L(b["label"].s)) { Core.act("mod_press", ["s": c["id"].s, "n": slot]) }.buttonStyle(.borderedProminent).disabled(!b["enabled"].b)
+              Button(L(b["label"].s)) { pressMod(c, slot) }.buttonStyle(.borderedProminent).disabled(!b["enabled"].b)
             } else {
-              Button(L(b["label"].s)) { Core.act("mod_press", ["s": c["id"].s, "n": slot]) }.disabled(!b["enabled"].b)
+              Button(L(b["label"].s)) { pressMod(c, slot) }.disabled(!b["enabled"].b)
             }
           }
         }

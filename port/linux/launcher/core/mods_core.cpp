@@ -14,6 +14,7 @@
 #include "launcher_core.h"
 #ifdef __APPLE__
 #include "../../../mac/platform_paths.h"
+#include "../../../mac/high_fps.h"
 #endif
 #include "core_internal.h"
 
@@ -74,35 +75,12 @@ const char* const kCancelled = "Cancelled. Nothing was installed.";
 std::string mods_path() { return g_dir + "/Mods"; }
 std::string settings_path() {
 #ifdef __APPLE__
-  if(std::getenv("MELEE_HIGH_REFRESH")) {
-    const fs::path profile=g_dir+"/port-settings-optimized.ini";
-    std::error_code ec;
-    if(!fs::exists(profile,ec)) {
-      fs::path seed=g_dir+"/port-settings-high-refresh.ini";
-      if(!fs::exists(seed,ec)) seed=g_dir+"/port-settings.ini";
-      // Match first-run defaults in the High FPS host, even when a mod is selected before Play.
-      static std::mutex seedMutex;
-      std::lock_guard<std::mutex> guard(seedMutex);
-      if(!fs::exists(profile,ec)) {
-        std::ifstream src(seed);
-        if(!src && fs::exists(seed,ec)) return profile.string();
-        const auto staged=profile.string()+".init-"+std::to_string(getpid());
-        std::ofstream out(staged);
-        for(std::string line;std::getline(src,line);) {
-          auto k=line.substr(0,line.find(' '));
-          if(k!="scale" && k!="ssaa" && k!="vsync" && k!="vsyncchoice" && k!="fps" &&
-             k!="showfps" && k!="showfps_yougame2") out<<line<<"\n";
-        }
-        out<<"scale 2\nssaa 1\nvsync 0\nvsyncchoice 1\nfps -1\nshowfps 1\nshowfps_yougame2 1\n";
-        out.close();
-        if(out && !src.bad()) fs::create_hard_link(staged,profile,ec);
-        fs::remove(staged,ec);
-      }
-    }
-    return profile.string();
-  }
+  // High FPS on (the regular profile's highfps line, see mac/high_fps.h): the profile the game reads.
+  return mac_high_fps::active_profile(g_dir + "/port-settings.ini").string();
+#else
+  return g_dir + "/port-settings.ini";
 #endif
-  return g_dir + "/port-settings.ini"; }
+}
 std::string lower(std::string s) { for (char& c : s) c = char(std::tolower((unsigned char)c)); return s; }
 bool ends_with(const std::string& s, const char* suffix) {
   const size_t n = std::strlen(suffix);

@@ -47,6 +47,9 @@ enum SettingsCatalog {
   SettingRow(group: 1, section: "Display", label: "Widescreen", key: "widescreen", initial: 0, min: 0, max: 1, step: 1, choices: nil),
   SettingRow(group: 1, section: "Display", label: "Show FPS", key: "showfps", initial: 0, min: 0, max: 1, step: 1, choices: nil),
   SettingRow(group: 1, section: "Display", label: "Show FPS on YouGame", key: "showfps_yougame2", initial: 0, min: 0, max: 1, step: 1, choices: nil),
+  // Fork: the Mac renderer and the High FPS profile (mac/high_fps.h).
+  SettingRow(group: 1, section: "Performance", label: "High FPS", key: "highfps", initial: 1, min: 0, max: 1, step: 1, choices: nil),
+  SettingRow(group: 1, section: "Performance", label: "Graphics backend", key: "backend", initial: 0, min: 0, max: 2, step: 1, choices: ["Metal", "Vulkan", "OpenGL"]),
   SettingRow(group: 1, section: "Statistics", label: "Show ping", key: "showping", initial: 1, min: 0, max: 1, step: 1, choices: nil),
   SettingRow(group: 1, section: "Statistics", label: "Live ping", key: "liveping", initial: 0, min: 0, max: 1, step: 1, choices: nil),
   SettingRow(group: 1, section: "Statistics", label: "Show clock", key: "showclock", initial: 0, min: 0, max: 1, step: 1, choices: nil),
@@ -133,6 +136,10 @@ enum SettingsCatalog {
   SettingRow(group: 9, section: "Voice chat", label: "Mute microphone", key: "voice_muted", initial: 0, min: 0, max: 1, step: 1, choices: nil),
   SettingRow(group: 9, section: "Voice chat", label: "Voice volume", key: "voice_volume", initial: 100, min: 0, max: 200, step: 5, choices: nil)
   ]
+  /// Fork: rows saved as words, not numbers (the row's value is the index).
+  static let words: [String: [String]] = ["backend": ["metal", "vulkan", "opengl"]]
+  /// Fork: rows kept in port-settings.ini even while High FPS sends the game to port-settings-optimized.ini.
+  static let regularOnly: Set<String> = ["highfps"]
   /// Windows' palettes (launcher.cpp edition_color): Launcher palette sets the look colour.
   static let editionColors = [0x4C5FD5, 0xBA58CD, 0x47AFB9, 0x6C5FC0]
 }
@@ -153,6 +160,14 @@ final class SettingsStore: ObservableObject {
   @Published var message = ""
   var dir: String { Store.shared.app["dir"].s }
   func path(_ local: Bool) -> String { dir + (local ? "/launcher-social.ini" : "/port-settings.ini") }
+  /// The file the game reads: port-settings-optimized.ini while High FPS is on (mac/high_fps.h), else port-settings.ini.
+  var gameFile: String {
+    let p = Core.act("game_settings_file")["path"].s
+    return p.isEmpty ? path(false) : p
+  }
+  func file(_ key: String) -> String {
+    key.hasPrefix("@") ? path(true) : SettingsCatalog.regularOnly.contains(key) ? path(false) : gameFile
+  }
   var muteInvites: Bool { values["@invites"] == 1 }
   func hidesChat(_ channel: String) -> Bool { channel == kAll && values["@public"] == 1 }
   func unreadBadge(_ chat: J) -> Int { values["@chat"] == 1 ? 0 : chat["unread"].i() }
@@ -160,13 +175,23 @@ final class SettingsStore: ObservableObject {
   func load() {
     var v: [String: Int] = [:]
     for r in SettingsCatalog.all { v[r.key] = r.initial }
-    for local in [false, true] {
-      let text = (try? String(contentsOfFile: path(local), encoding: .utf8)) ?? ""
+    // highfps from the regular profile, the game's rows from the file the game reads (they differ while High FPS
+    // is on), room and chat rows from the social file.
+    let passes: [(String, (String) -> Bool)] = [
+      (path(false), { SettingsCatalog.regularOnly.contains($0) }),
+      (gameFile, { !$0.hasPrefix("@") && !SettingsCatalog.regularOnly.contains($0) }),
+      (path(true), { $0.hasPrefix("@") })]
+    for (file, accepts) in passes {
+      let text = (try? String(contentsOfFile: file, encoding: .utf8)) ?? ""
       for line in text.split(whereSeparator: \.isNewline) {
         let parts = line.split(whereSeparator: \.isWhitespace)
-        guard parts.count >= 2, let n = Int(parts[1].trimmingCharacters(in: .whitespaces)) else { continue }
-        let key = String(parts[0])
-        if v[key] != nil && key.hasPrefix("@") == local { v[key] = n }
+        guard parts.count >= 2 else { continue }
+        let key = String(parts[0]), word = parts[1].trimmingCharacters(in: .whitespaces)
+        guard v[key] != nil, accepts(key) else { continue }
+        if let words = SettingsCatalog.words[key] {
+          // Older builds wrote d3d11/d3d12 for OpenGL and the automatic choice.
+          v[key] = words.firstIndex(of: word) ?? (word == "d3d11" ? 2 : 0)
+        } else if let n = Int(word) { v[key] = n }
       }
     }
     for r in SettingsCatalog.all { v[r.key] = Swift.min(Swift.max(v[r.key] ?? r.initial, r.min), r.max) }
@@ -196,14 +221,16 @@ final class SettingsStore: ObservableObject {
     }
     let local = r.key.hasPrefix("@")
     if !local && Store.shared.app["playing"].b { say("Close the game before editing its settings."); return }
-    write([r.key: n], local: local)
+    write([r.key: n], to: file(r.key), local: local)
+    // Turning High FPS on or off changes which file the other rows come from.
+    if r.key == "highfps" { load(); say("Saved for your next game") }
   }
-  func apply(_ preset: RoomPreset) { write(preset.values, local: true) }
+  func apply(_ preset: RoomPreset) { write(preset.values, to: path(true), local: true) }
   // Save all the keys of one preset together, preserving privacy and all
   // unrelated rows even if a write fails.
-  private func write(_ changes: [String: Int], local: Bool) {
+  private func write(_ changes: [String: Int], to file: String, local: Bool) {
     let text: String
-    do { text = try String(contentsOfFile: path(local), encoding: .utf8) }
+    do { text = try String(contentsOfFile: file, encoding: .utf8) }
     catch CocoaError.fileReadNoSuchFile { text = "" }
     catch { say("Could not read settings."); return }
     var lines = text.split(omittingEmptySubsequences: false, whereSeparator: \.isNewline).map(String.init)
@@ -212,9 +239,13 @@ final class SettingsStore: ObservableObject {
       guard let key = line.split(whereSeparator: \.isWhitespace).first else { return false }
       return changes[String(key)] != nil
     }
-    for key in changes.keys.sorted() { lines.append("\(key) \(changes[key]!)") }
+    for key in changes.keys.sorted() {
+      let n = changes[key]!
+      if let words = SettingsCatalog.words[key], words.indices.contains(n) { lines.append("\(key) \(words[n])") }
+      else { lines.append("\(key) \(n)") }
+    }
     do {
-      try (lines.joined(separator: "\n") + "\n").write(toFile: path(local), atomically: true, encoding: .utf8)
+      try (lines.joined(separator: "\n") + "\n").write(toFile: file, atomically: true, encoding: .utf8)
       values.merge(changes) { _, replacement in replacement }
       say(local ? "Saved" : "Saved for your next game")
     } catch {

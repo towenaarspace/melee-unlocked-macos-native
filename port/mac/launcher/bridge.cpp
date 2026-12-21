@@ -5,6 +5,7 @@
 #include "bridge.h"
 #include "launcher_core.h"
 #include "launcher_skin_palette.h"
+#include "../high_fps.h"
 #include "../../runtime/gx/settings_search.h"
 #include <nlohmann/json.hpp>
 #include <cstdlib>
@@ -245,6 +246,11 @@ json act(const json& j) {
   auto opts = core::settings::options();
   // ---- the game
   if (op == "play") core::game::play();
+  // High FPS (fork, mac/high_fps.h): the settings file the game reads, for the settings window.
+  else if (op == "game_settings_file")
+    return {{"path", mac_high_fps::active_profile(core::settings::dir() + "/port-settings.ini").string()}};
+  // An Animelee or Diet Melee look from its official patch archive (the Mods page's Import).
+  else if (op == "mod_import_look") core::mods::import_look(s, j.value("path", ""));
   else if (op == "play_args") core::game::play(j.value("args", std::vector<std::string>{}));
   else if (op == "settings") core::game::open_settings(s);
   else if (op == "choose_disc") core::settings::choose_disc(s);

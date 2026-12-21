@@ -1790,29 +1790,13 @@ int WINAPI WinMain(HINSTANCE, HINSTANCE, LPSTR, int) {
 #include "phillip_ai.h"
 #include "../mac/thread_qos.h"
 #include "main_thread_executor.h"
+#include "../mac/high_fps.h"
 #include <pthread.h>
-// High FPS (fork): the first run makes port-settings-optimized.ini beside the regular profile, seeded from
-// port-settings-high-refresh.ini if present, and the game reads that profile from then on.
+// High FPS (fork): with the High FPS switch on (mac/high_fps.h), the game reads port-settings-optimized.ini beside the
+// regular profile instead.
 static void use_optimized_profile(std::vector<std::string>& args) {
   for (size_t i = 1; i + 1 < args.size(); ++i) if (args[i] == "--settings-path") {
-    auto original = std::filesystem::path(args[i + 1]);
-    auto previous = original.parent_path() / "port-settings-high-refresh.ini";
-    if (std::filesystem::is_regular_file(previous)) original = previous;
-    auto profile = original.parent_path() / "port-settings-optimized.ini";
-    if (!std::filesystem::exists(profile)) {
-      std::ifstream src(original);
-      std::ofstream out(profile);
-      if (!out) return;
-      std::string line;
-      while (std::getline(src, line)) {
-        auto key = line.substr(0, line.find(' '));
-        if (key != "scale" && key != "ssaa" && key != "vsync" && key != "vsyncchoice" && key != "fps" &&
-            key != "showfps" && key != "showfps_yougame2") out << line << std::endl;
-      }
-      out << "scale 2" << std::endl << "ssaa 1" << std::endl << "vsync 0" << std::endl << "vsyncchoice 1" << std::endl
-          << "fps -1" << std::endl << "showfps 1" << std::endl << "showfps_yougame2 1" << std::endl;
-    }
-    args[i + 1] = profile.string();
+    args[i + 1] = mac_high_fps::active_profile(args[i + 1]).string();
     return;
   }
 }

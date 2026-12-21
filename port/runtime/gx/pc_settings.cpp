@@ -2371,9 +2371,14 @@ static std::filesystem::path redesigned_side_path(const std::string& settings_pa
   return path.parent_path() / (path.stem().u8string() + ".redesigned-ui.ini");
 }
 
+#ifdef __APPLE__
+// Fork: the launcher's High FPS switch (mac/high_fps.h), kept through a save of this file.
+static std::string g_mac_highfps;
+#endif
 void load_pc_settings(RenderOptions& options, int& volume) {
 #ifdef __APPLE__
   std::string mac_backend;
+  g_mac_highfps.clear();
   options.api_chosen = false;
 #endif
   host::send_logs::set_settings_path(options.settings_path);
@@ -2904,6 +2909,7 @@ void load_pc_settings(RenderOptions& options, int& volume) {
       else if (key == "backend_chosen") options.api_chosen = value == "1";
 #ifdef __APPLE__
       else if (key == "backend") mac_backend = value;
+      else if (key == "highfps") g_mac_highfps = value;
 #else
       else if (key == "backend") options.api = value == "d3d11" ? RenderApi::D3D11 : value == "vulkan" ? RenderApi::Vulkan : value == "metal" ? RenderApi::Metal : RenderApi::D3D12;
 #endif
@@ -5916,6 +5922,7 @@ static bool write_settings_file_impl(const SettingsState& state, const RenderOpt
        << "\nbackend_chosen " << (options.api_chosen ? 1 : 0)
 #ifdef __APPLE__
        << "\nbackend " << (options.api == RenderApi::Metal ? "metal" : options.api == RenderApi::Vulkan ? "vulkan" : "opengl")
+       << (g_mac_highfps.empty() ? std::string() : "\nhighfps " + g_mac_highfps)
 #else
        << "\nbackend " << (options.api == RenderApi::D3D11 ? "d3d11" : options.api == RenderApi::Vulkan ? "vulkan" : options.api == RenderApi::Metal ? "metal" : "d3d12")
 #endif

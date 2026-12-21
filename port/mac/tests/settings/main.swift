@@ -23,7 +23,9 @@ MainActor.assumeIsolated {
   store.load()
   for row in rows {
     check(SettingsSearch.find(row.label).contains { $0.key == row.key },row.key,"search")
-    if !row.key.hasPrefix("!") { check(store.value(row)==row.initial,row.key,"missing") }
+    // Fork: High FPS (on by default) starts its profile with the FPS counters shown.
+    let seeded = ["showfps": 1, "showfps_yougame2": 1]
+    if !row.key.hasPrefix("!") { check(store.value(row)==(seeded[row.key] ?? row.initial),row.key,"missing") }
   }
   for high in [true,false] {
     for row in rows {
@@ -34,14 +36,38 @@ MainActor.assumeIsolated {
       check(store.value(row)==v,row.key,high ? "max" : "min")
     }
   }
+  // Fork: game rows are checked with High FPS off, so the game reads port-settings.ini itself (mac/high_fps.h).
   for local in [true,false] {
-    let keys = rows.filter { !$0.key.hasPrefix("!") && $0.key.hasPrefix("@")==local }
+    let keys = rows.filter { !$0.key.hasPrefix("!") && $0.key.hasPrefix("@")==local && !SettingsCatalog.regularOnly.contains($0.key) }
     for value in ["bad","-90000","90000"] {
-      try! keys.map { $0.key + " " + value }.joined(separator:"\n").write(toFile:store.path(local),atomically:true,encoding:.utf8)
+      let lines = keys.map { $0.key + " " + value } + (local ? [] : ["highfps 0"])
+      try! lines.joined(separator:"\n").write(toFile:store.path(local),atomically:true,encoding:.utf8)
       store.load()
-      for r in keys { check(store.value(r)==(value=="bad" ? r.initial : value=="90000" ? r.max : r.min),r.key,"invalid") }
+      for r in keys {
+        // Rows saved as words (backend): anything unknown is the first choice.
+        let expected = SettingsCatalog.words[r.key] != nil ? r.initial : value=="bad" ? r.initial : value=="90000" ? r.max : r.min
+        check(store.value(r)==expected,r.key,"invalid")
+      }
     }
   }
+  // Fork: High FPS on sends the game rows to port-settings-optimized.ini, seeded with the unlocked frame rate;
+  // off brings back port-settings.ini; the backend is saved as a word the game reads.
+  if let high = rows.first(where: { $0.key == "highfps" }), let backend = rows.first(where: { $0.key == "backend" }),
+     let fps = rows.first(where: { $0.key == "showfps" }) {
+    let optimized = store.dir + "/port-settings-optimized.ini"
+    try? FileManager.default.removeItem(atPath: optimized)
+    try! "highfps 0\nshowfps 0\n".write(toFile:store.path(false),atomically:true,encoding:.utf8)
+    store.load()
+    check(store.gameFile == store.path(false) && store.value(fps) == 0,"highfps","off reads port-settings.ini")
+    store.set(high,1)
+    check(store.gameFile == optimized && store.value(high) == 1,"highfps","on reads the optimized profile")
+    check(store.value(fps) == 1,"highfps","optimized profile seeded with its defaults")
+    store.set(backend,1)
+    let text = (try? String(contentsOfFile:optimized,encoding:.utf8)) ?? ""
+    check(text.contains("backend vulkan"),"backend","saved as a word in the profile the game reads")
+    store.set(high,0)
+    check(store.gameFile == store.path(false) && store.value(backend) == 0,"highfps","off reads port-settings.ini again")
+  } else { check(false,"highfps","rows present") }
   print("Rows",rows.count,"unique keys",Set(rows.map { $0.key }).count,"failures",failed)
   mu_shutdown()
   exit(failed == 0 ? 0 : 1)
