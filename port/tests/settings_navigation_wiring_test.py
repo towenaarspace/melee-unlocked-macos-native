@@ -155,7 +155,8 @@ int main() {
     for (bool v : {false,true}) for (bool d : {false,true}) for (bool u : {false,true}) {
       vk_ok=v; d11_ok=d; usable=u;
       Backend* expected=api==RenderApi::Vulkan && v ? &vk :
-        ((api==RenderApi::D3D11 || (api==RenderApi::D3D12 && !u)) && d ? &d11 : &d12);
+        // A Vulkan that did not start checks Direct3D 12 too (12-20 crash reports): unusable, it starts on Direct3D 11.
+        ((api==RenderApi::D3D11 || ((api==RenderApi::D3D12 || api==RenderApi::Vulkan) && !u)) && d ? &d11 : &d12);
       if (create_render_backend(nullptr,640,480,{api})!=expected) std::abort(); ++checks;
       const char* name=expected==&vk?"Vulkan":expected==&d11?"D3D11":"D3D12";
       if (std::string(started_render_backend())!=name) std::abort(); ++checks;

@@ -114,7 +114,7 @@ enum SettingsCatalog {
   SettingRow(group: 5, section: "Overlays", label: "Players", key: "chat_hud_players", initial: 1, min: 0, max: 1, step: 1, choices: nil),
   SettingRow(group: 5, section: "Overlays", label: "Party", key: "chat_hud_party", initial: 1, min: 0, max: 1, step: 1, choices: nil),
   SettingRow(group: 5, section: "Overlays", label: "Room seats", key: "chat_room_seats", initial: 0, min: 0, max: 1, step: 1, choices: nil),
-  SettingRow(group: 6, section: "Room", label: "Privacy", key: "@privacy", initial: 1, min: 0, max: 2, step: 1, choices: ["Public", "Friends", "Private"]),
+  SettingRow(group: 6, section: "Room", label: "Privacy", key: "@privacy", initial: 0, min: 0, max: 2, step: 1, choices: ["Public", "Friends", "Private"]),
   SettingRow(group: 6, section: "Room", label: "Player limit", key: "@size", initial: 6, min: 2, max: 6, step: 1, choices: nil),
   SettingRow(group: 6, section: "Rules", label: "Mode", key: "@mode", initial: 0, min: 0, max: 1, step: 1, choices: ["Free-for-all", "Teams"]),
   SettingRow(group: 6, section: "Rules", label: "Stocks", key: "@stocks", initial: 4, min: 1, max: 99, step: 1, choices: nil),

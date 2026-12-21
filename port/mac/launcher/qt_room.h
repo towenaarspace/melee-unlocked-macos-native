@@ -9,7 +9,7 @@
 
 namespace mac_room {
 struct Rules {
-  int privacy = 1;
+  int privacy = 0;
   int size = 6;
   int mode = 0;
   int stocks = 4;

@@ -114,7 +114,7 @@ const Row rows[]={
  {5,L"Overlays",L"Players","chat_hud_players",1},
  {5,L"Overlays",L"Party","chat_hud_party",1},
  {5,L"Overlays",L"Room seats","chat_room_seats",0},
- {6,L"Room",L"Privacy","@privacy",1,0,2,1,L"Public|Friends|Private"},
+ {6,L"Room",L"Privacy","@privacy",0,0,2,1,L"Public|Friends|Private"},
  {6,L"Room",L"Player limit","@size",6,2,6},
  {6,L"Rules",L"Mode","@mode",0,0,1,1,L"Free-for-all|Teams"},
  {6,L"Rules",L"Stocks","@stocks",4,1,99},

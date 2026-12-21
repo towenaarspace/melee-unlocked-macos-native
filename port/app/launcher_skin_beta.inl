@@ -1287,7 +1287,7 @@ double beta_party(HDC dc, const launcher::yglobby::Data& d, double x0, double y)
 // (4 doors, 6 when seats 5-6 fill), so it is not a choice here.
 // Owner 12-08: privacy Public / Friends / Private (YouGame's public: true / its default / public: false), the room's
 // size (2 to 6 players; the rest of the seats are closed) and an optional password (YouGame's lobby code).
-struct CreateDialog { bool open = false; int privacy = 1, size = 6, mode = 0, stocks = 4, items = 0; } g_create;   // items: 0 off, 1-5
+struct CreateDialog { bool open = false; int privacy = 0, size = 6, mode = 0, stocks = 4, items = 0; } g_create;   // items: 0 off, 1-5
 HWND g_cr_pass = nullptr;   // the Password row's box
 const wchar_t* const kCrItems[6] = {L"Off", L"Very low", L"Low", L"Medium", L"High", L"Very high"};
 void beta_create_open() {

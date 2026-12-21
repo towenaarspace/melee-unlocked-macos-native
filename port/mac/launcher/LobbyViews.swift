@@ -600,7 +600,7 @@ struct InviteBanner: View {
 /// Create room confirms privacy, size, password, mode, stocks and items.
 struct CreateRoomSheet: View {
   @Environment(\.dismiss) private var dismiss
-  @State private var privacy = 1
+  @State private var privacy = 0
   @State private var size = 6
   @State private var mode = 0
   @State private var stocks = 4
@@ -633,7 +633,7 @@ struct CreateRoomSheet: View {
     .onAppear {
       let settings = SettingsStore.shared
       settings.load()
-      privacy = settings.values["@privacy"] ?? 1
+      privacy = settings.values["@privacy"] ?? 0
       size = settings.values["@size"] ?? 6
       mode = settings.values["@mode"] ?? 0
       stocks = settings.values["@stocks"] ?? 4

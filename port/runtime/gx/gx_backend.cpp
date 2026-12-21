@@ -88,7 +88,10 @@ Backend* create_render_backend(void* hwnd, int client_w, int client_h, const Ren
     // DLSS, XeSS and NVIDIA frame generation are Direct3D 12 features; AMD FSR upscaling and its
     // frame generation run on Vulkan too.
     if (!fsr::is_fsr_mode(vulkan_options.dlss_mode)) { vulkan_options.dlss_mode = 0; vulkan_options.frame_generation_mode = 0; }
-    if (Backend* backend = create_vulkan_backend(window, client_w, client_h, vulkan_options)) return record_started_backend(backend, "Vulkan");
+    // MELEE_TEST_VULKAN_FAULT=1 (tests only): Vulkan does not start, as on a GPU without a Vulkan driver.
+    const char* vk_fault = host::test_env::getenv("MELEE_TEST_VULKAN_FAULT");
+    if (!(vk_fault && std::atoi(vk_fault) == 1))
+      if (Backend* backend = create_vulkan_backend(window, client_w, client_h, vulkan_options)) return record_started_backend(backend, "Vulkan");
     if (options.prewarm_only) return nullptr;   // the lock covers only the selected backend's cache
     host::log("vulkan: falling back to Direct3D 12");
   } else if (options.api == RenderApi::D3D11) {
@@ -100,7 +103,10 @@ Backend* create_render_backend(void* hwnd, int client_w, int client_h, const Ren
       return record_started_backend(backend, "D3D11");
     }
     host::log("d3d11: falling back to Direct3D 12");
-  } else if (!d3d12_usable()) {
+  }
+  // Every way into Direct3D 12 checks it first, a Vulkan that did not start included (crash reports 12-20: Intel HD
+  // Graphics on an i5-2400S tried Vulkan for Intel integrated graphics, then stopped on "D3D12: no adapter").
+  if (!d3d12_usable()) {
     if (options.prewarm_only) throw UnsupportedPrewarmBackend("d3d12 unavailable; d3d11 prewarm is unsupported");
     // A 0.8.84 report crashed inside DXGI at startup with Direct3D 12 selected: start on Direct3D 11
     // when 12 cannot, rather than stopping at the first frame.
