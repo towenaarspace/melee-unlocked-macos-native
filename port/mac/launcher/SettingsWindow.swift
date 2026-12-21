@@ -47,8 +47,9 @@ enum SettingsCatalog {
   SettingRow(group: 1, section: "Display", label: "Widescreen", key: "widescreen", initial: 0, min: 0, max: 1, step: 1, choices: nil),
   SettingRow(group: 1, section: "Display", label: "Show FPS", key: "showfps", initial: 0, min: 0, max: 1, step: 1, choices: nil),
   SettingRow(group: 1, section: "Display", label: "Show FPS on YouGame", key: "showfps_yougame2", initial: 0, min: 0, max: 1, step: 1, choices: nil),
-  // Fork: the Mac renderer and the High FPS profile (mac/high_fps.h).
-  SettingRow(group: 1, section: "Performance", label: "High FPS", key: "highfps", initial: 1, min: 0, max: 1, step: 1, choices: nil),
+  // Fork: the game's frame rate cap (the in-game panel's "Frame rate", ini key fps) and VSync, plus the Mac renderer.
+  SettingRow(group: 1, section: "Performance", label: "Frame rate", key: "fps", initial: 0, min: 0, max: 9, step: 1, choices: ["Match monitor", "Unlocked", "60", "120", "144", "165", "200", "240", "360", "480"]),
+  SettingRow(group: 1, section: "Performance", label: "VSync", key: "vsync", initial: 0, min: 0, max: 1, step: 1, choices: nil),
   SettingRow(group: 1, section: "Performance", label: "Graphics backend", key: "backend", initial: 0, min: 0, max: 2, step: 1, choices: ["Metal", "Vulkan", "OpenGL"]),
   SettingRow(group: 1, section: "Statistics", label: "Show ping", key: "showping", initial: 1, min: 0, max: 1, step: 1, choices: nil),
   SettingRow(group: 1, section: "Statistics", label: "Live ping", key: "liveping", initial: 0, min: 0, max: 1, step: 1, choices: nil),
@@ -137,7 +138,9 @@ enum SettingsCatalog {
   SettingRow(group: 9, section: "Voice chat", label: "Voice volume", key: "voice_volume", initial: 100, min: 0, max: 200, step: 5, choices: nil)
   ]
   /// Fork: rows saved as words, not numbers (the row's value is the index).
-  static let words: [String: [String]] = ["backend": ["metal", "vulkan", "opengl"]]
+  static let words: [String: [String]] = [
+    "backend": ["metal", "vulkan", "opengl"],
+    "fps": ["-1", "0", "60", "120", "144", "165", "200", "240", "360", "480"]]
   /// Fork: rows kept in port-settings.ini even while High FPS sends the game to port-settings-optimized.ini.
   static let regularOnly: Set<String> = ["highfps"]
   /// Windows' palettes (launcher.cpp edition_color): Launcher palette sets the look colour.

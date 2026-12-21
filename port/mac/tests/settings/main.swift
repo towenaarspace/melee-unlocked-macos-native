@@ -50,24 +50,22 @@ MainActor.assumeIsolated {
       }
     }
   }
-  // Fork: High FPS on sends the game rows to port-settings-optimized.ini, seeded with the unlocked frame rate;
-  // off brings back port-settings.ini; the backend is saved as a word the game reads.
-  if let high = rows.first(where: { $0.key == "highfps" }), let backend = rows.first(where: { $0.key == "backend" }),
-     let fps = rows.first(where: { $0.key == "showfps" }) {
+  // Fork: by default the game rows go to port-settings-optimized.ini (mac/high_fps.h), seeded with the frame rate
+  // following the monitor; the frame rate and backend are saved as the words the game reads.
+  if let rate = rows.first(where: { $0.key == "fps" }), let backend = rows.first(where: { $0.key == "backend" }) {
     let optimized = store.dir + "/port-settings-optimized.ini"
     try? FileManager.default.removeItem(atPath: optimized)
-    try! "highfps 0\nshowfps 0\n".write(toFile:store.path(false),atomically:true,encoding:.utf8)
+    try! "showfps 0\n".write(toFile:store.path(false),atomically:true,encoding:.utf8)
     store.load()
-    check(store.gameFile == store.path(false) && store.value(fps) == 0,"highfps","off reads port-settings.ini")
-    store.set(high,1)
-    check(store.gameFile == optimized && store.value(high) == 1,"highfps","on reads the optimized profile")
-    check(store.value(fps) == 1,"highfps","optimized profile seeded with its defaults")
+    check(store.gameFile == optimized && store.value(rate) == 0,"fps","profile seeded with Match monitor")
+    store.set(rate,3)
     store.set(backend,1)
     let text = (try? String(contentsOfFile:optimized,encoding:.utf8)) ?? ""
+    check(text.contains("fps 120") && !text.contains("fps -1"),"fps","saved as the rate the game reads")
     check(text.contains("backend vulkan"),"backend","saved as a word in the profile the game reads")
-    store.set(high,0)
-    check(store.gameFile == store.path(false) && store.value(backend) == 0,"highfps","off reads port-settings.ini again")
-  } else { check(false,"highfps","rows present") }
+    store.load()
+    check(store.value(rate) == 3,"fps","120 read back")
+  } else { check(false,"fps","rows present") }
   print("Rows",rows.count,"unique keys",Set(rows.map { $0.key }).count,"failures",failed)
   mu_shutdown()
   exit(failed == 0 ? 0 : 1)
