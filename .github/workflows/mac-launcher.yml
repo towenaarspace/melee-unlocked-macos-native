@@ -1,9 +1,10 @@
-# Builds and publishes the Apple Silicon launcher from main after each official release (port/mac/launcher/ci-release.sh).
-name: Mac launcher release
+# Builds and publishes this fork's Apple Silicon MeleeUnlocked.app from main after each official release
+# (port/mac/launcher/ci-release.sh, set up as port/mac/RELEASE_FORK.md describes).
+name: Mac app release
 
-# The schedule is paused: since official 1.1 the Mac app is one bundle with the Swift launcher (build_full.py),
-# and ci-release.sh still packages the separate Qt launcher. Run by hand until it publishes the new bundle.
 on:
+  schedule:
+    - cron: '17 */3 * * *'
   workflow_dispatch:
     inputs:
       dry_run:
@@ -23,7 +24,7 @@ jobs:
   release:
     if: github.repository == 'towenaarspace/melee-unlocked-macos-native'
     runs-on: macos-15
-    timeout-minutes: 90
+    timeout-minutes: 150
     steps:
       - uses: actions/checkout@v4
         with:
@@ -34,11 +35,15 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           DRY_RUN: ${{ inputs.dry_run && '1' || '0' }}
           HOMEBREW_NO_INSTALL_CLEANUP: '1'
+          MAC_INPUT_TOKEN: ${{ secrets.MAC_INPUT_TOKEN }}
+          MAC_INPUT_REPO: ${{ vars.MAC_INPUT_REPO }}
+          MAC_INPUT_TAG: ${{ vars.MAC_INPUT_TAG }}
+          MAC_INPUT_SHA256: ${{ vars.MAC_INPUT_SHA256 }}
         run: bash port/mac/launcher/ci-release.sh
       - name: Keep the dry-run zip
         if: ${{ inputs.dry_run }}
         uses: actions/upload-artifact@v4
         with:
-          name: mac-launcher-dry-run
-          path: build-mac-launcher/*.zip
+          name: mac-app-dry-run
+          path: build-mac-full-arm64/*.zip
           if-no-files-found: ignore

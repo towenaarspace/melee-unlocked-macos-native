@@ -26,6 +26,14 @@ TOOLS = Path(os.environ.get('MELEE_MAC_TOOLS', str(DEPS / 'tools/bin'))).resolve
 # Optional scale-2 shader seed folder (made by check_full.py seed-build).
 SHADER_SEED = Path(os.environ.get('MELEE_MAC_SHADER_SEED', str(DEPS / 'shader-seed'))).resolve()
 
+def mac_build_version():
+    # Fork: the app's build number (CFBundleVersion, which the fork's updater compares): VERSION, plus
+    # .MAC_REVISION (port/mac/launcher/MAC_REVISION) for Mac-only fix builds of the same official release.
+    version = (ROOT/'VERSION').read_text().strip()
+    rev = ROOT/'port/mac/launcher/MAC_REVISION'
+    revision = rev.read_text().split()[0] if rev.is_file() and rev.read_text().split() else '0'
+    return version if revision == '0' else f'{version}.{revision}'
+
 def squad_env():
     # On in every release since 0.9.990; the game library must be built the same way.
     return os.environ.get('MELEE_SQUAD_STRIKE', 'ON').upper() in ('ON', '1', 'TRUE')
@@ -87,7 +95,7 @@ def build_launcher(flags, version):
                 '-Iport/runtime/hle','-Iport/runtime/ppc','-Iport/runtime/gx','-Iport/third_party','-Iport/third_party/dht',
                 '-Iport/third_party/monocypher','-Iport/third_party/lzma','-Iport/third_party/bzip2','-Iport/third_party/zstd',
                 '-I'+str(SDL/'include'),'-I'+str(SDL/'include/SDL2')]
-    defines = ['-DMELEE_LINUX', f'-DMELEE_PORT_VERSION="{version}"', '-DZSTD_DISABLE_ASM=1', '-DXXH_NAMESPACE=ZSTD_', '-DBZ_EXPORT', '-DNOMINMAX']
+    defines = ['-DMELEE_LINUX', f'-DMELEE_PORT_VERSION="{version}"', f'-DMELEE_MAC_LAUNCHER_VERSION="{mac_build_version()}"', '-DZSTD_DISABLE_ASM=1', '-DXXH_NAMESPACE=ZSTD_', '-DBZ_EXPORT', '-DNOMINMAX']
     cxx = ['/usr/bin/clang++', *flags, '-std=c++17', '-Wno-unknown-pragmas', *defines]
     jobs = []
     for src in compat:

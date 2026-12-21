@@ -1,7 +1,7 @@
 """Package one Mac slice or a universal app from existing local build inputs."""
 from pathlib import Path
 import bundle_icon, prepare_content
-from build_full import ARCH, GAME_LIBRARY, SDL, TOOLS, SHADER_SEED, build_dir
+from build_full import ARCH, GAME_LIBRARY, SDL, TOOLS, SHADER_SEED, build_dir, mac_build_version
 import argparse, hashlib, json, os, plistlib, re, runpy, shutil, subprocess, sys
 ROOT = Path(__file__).resolve().parents[2]
 BUILD = ROOT/'build-mac-full'
@@ -236,7 +236,7 @@ def main():
     version = (ROOT/'VERSION').read_text().strip()
     info = dict(CFBundleIdentifier='co.yougame.meleeunlocked', CFBundleName='Melee Unlocked',
                 CFBundleDisplayName='Melee Unlocked', CFBundleIconFile='Launcher.icns', CFBundleExecutable='MeleeUnlockedLauncher' if launcher else 'MeleeUnlocked',
-                CFBundlePackageType='APPL',CFBundleShortVersionString=version, CFBundleVersion=version,
+                CFBundlePackageType='APPL',CFBundleShortVersionString=version, CFBundleVersion=mac_build_version(),
                 LSMinimumSystemVersion='15.0',LSArchitecturePriority=[ARCH],
                 LSApplicationCategoryType='public.app-category.games',
                 NSHighResolutionCapable=True, NSPrincipalClass='NSApplication',

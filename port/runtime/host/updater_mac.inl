@@ -1,9 +1,10 @@
-// The Apple Silicon launcher's own updates (port/mac/launcher), included by updater.cpp inside its anonymous
-// namespace. The game's releases carry no Mac launcher, so this reads the fork that builds it: the newest release
-// tagged mac-launcher-v<version> with Melee-Unlocked-Launcher-macos-arm64-<version>.zip. The download must match
-// the SHA-256 GitHub lists for it, unpack to the same bundle id and version, and pass codesign before it replaces
-// the running "Melee Unlocked Launcher.app" (renamed aside first, put back when the swap fails). A helper waits for
-// this process to exit, deletes the old copy and opens the new one. The game app (MeleeUnlocked.app) is untouched.
+// The fork's Mac app updates (Metal, CoreAudio, High FPS on top of the official app), included by updater.cpp inside
+// its anonymous namespace. Official releases would replace the fork's features, so this reads the fork's own: the
+// newest release tagged mac-v<version> with MeleeUnlocked-macos-arm64-<version>.zip (port/mac/launcher/ci-release.sh).
+// The download must match the SHA-256 GitHub lists for it, unpack to MeleeUnlocked.app with the same bundle id and
+// version, and pass codesign before it replaces the running MeleeUnlocked.app (renamed aside first, put back when the
+// swap fails). A helper waits for this process to exit, deletes the old copy and opens the new one. The old separate
+// Qt launcher's releases (mac-launcher-v...) are a different app and are never offered.
 // Its system headers are included at the top of updater.cpp, outside any namespace.
 
 #ifndef MELEE_MAC_LAUNCHER_VERSION
@@ -11,8 +12,8 @@
 #endif
 
 constexpr const char* kMacRepo = "towenaarspace/melee-unlocked-macos-native";
-constexpr const char* kMacTagPrefix = "mac-launcher-v";
-constexpr const char* kMacBundleId = "space.towenaar.melee-unlocked-launcher";
+constexpr const char* kMacTagPrefix = "mac-v";
+constexpr const char* kMacBundleId = "co.yougame.meleeunlocked";
 
 std::string mac_api() {
   const std::string base = test_base().empty() ? "https://api.github.com" : test_base();
@@ -22,7 +23,7 @@ std::string mac_download_prefix() {
   const std::string base = test_base().empty() ? "https://github.com" : test_base();
   return base + "/" + kMacRepo + "/releases/download/";
 }
-std::string mac_asset(const std::string& version) { return "Melee-Unlocked-Launcher-macos-arm64-" + version + ".zip"; }
+std::string mac_asset(const std::string& version) { return "MeleeUnlocked-macos-arm64-" + version + ".zip"; }
 
 // "1.0.89" or "1.0.89.2" (a Mac-only fix on top of the game's 1.0.89): up to four numbers, compared in order.
 bool mac_version_ok(const std::string& v) {
@@ -73,7 +74,7 @@ std::string mac_plist_value(const std::filesystem::path& app, const char* key) {
   while (!v.empty() && (v.back() == '\n' || v.back() == '\r')) v.pop_back();
   return v;
 }
-// The running bundle: .../Melee Unlocked Launcher.app/Contents/MacOS/Melee Unlocked -> .../Melee Unlocked Launcher.app
+// The running bundle: .../MeleeUnlocked.app/Contents/MacOS/MeleeUnlockedLauncher -> .../MeleeUnlocked.app
 std::filesystem::path mac_running_bundle() {
   char raw[PATH_MAX]{}; uint32_t size = sizeof raw;
   if (_NSGetExecutablePath(raw, &size) != 0) return {};
@@ -145,10 +146,10 @@ void mac_download_and_install() {
     std::string url, digest, version; size_t expected = 0;
     { std::lock_guard<std::mutex> lk(g_mutex); url = g_zip_url; expected = g_zip_size; digest = g_zip_digest; version = g_latest; }
     const fs::path bundle = mac_running_bundle();
-    if (bundle.empty()) return fail("Cannot find the launcher's app bundle; download the update from GitHub", "no bundle");
+    if (bundle.empty()) return fail("Cannot find MeleeUnlocked.app; download the update from GitHub", "no bundle");
     if (digest.empty()) return fail("The release lists no checksum for its download; not installed", "no digest");
     // Unpacked beside the bundle, so both renames stay on one volume; refused when that folder is read-only.
-    const fs::path stage = bundle.parent_path() / ".Melee Unlocked Launcher update";
+    const fs::path stage = bundle.parent_path() / ".MeleeUnlocked update";
     std::error_code ec;
     fs::remove_all(stage, ec);
     fs::create_directories(stage, ec);
@@ -168,8 +169,10 @@ void mac_download_and_install() {
     { std::ofstream f(zip, std::ios::binary); f.write(body.data(), (std::streamsize)body.size()); if (!f) { fs::remove_all(stage, ec); return fail("Cannot write the update", "write failed"); } }
     std::string().swap(body);
     set_message("Unpacking the update...");
-    const fs::path fresh = unpacked / "Melee Unlocked Launcher.app";
-    if (!mac_run({"/usr/bin/ditto", "-x", "-k", zip.string(), unpacked.string()}) || !fs::is_regular_file(fresh / "Contents" / "MacOS" / "Melee Unlocked", ec)) {
+    const fs::path fresh = unpacked / "MeleeUnlocked.app";
+    if (!mac_run({"/usr/bin/ditto", "-x", "-k", zip.string(), unpacked.string()}) ||
+        !fs::is_regular_file(fresh / "Contents" / "MacOS" / "MeleeUnlockedLauncher", ec) ||
+        !fs::is_regular_file(fresh / "Contents" / "MacOS" / "MeleeUnlocked", ec)) {
       fs::remove_all(stage, ec);
       return fail("Could not unpack the update; not installed", "unpack failed");
     }
@@ -177,7 +180,7 @@ void mac_download_and_install() {
     if (id != kMacBundleId || got != version) {
       fs::remove_all(stage, ec);
       host::log("updater: mac: unpacked %s %s, expected %s %s", id.c_str(), got.c_str(), kMacBundleId, version.c_str());
-      return fail("The update is not the launcher version it should be; not installed", "wrong bundle");
+      return fail("The update is not the Melee Unlocked version it should be; not installed", "wrong bundle");
     }
     if (!mac_run({"/usr/bin/codesign", "--verify", "--deep", "--strict", fresh.string()})) {
       fs::remove_all(stage, ec);
