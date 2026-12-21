@@ -143,6 +143,7 @@ bool open(const std::string& uid, uint32_t want_period_frames, RenderFn render, 
   get(device, kAudioDevicePropertySafetyOffset, kAudioObjectPropertyScopeOutput, &safety);
   result.device_latency_frames = latency + safety;
   result.name = string_property(device, kAudioObjectPropertyName);
+  result.uid = string_property(device, kAudioDevicePropertyDeviceUID);
 
   AudioStreamBasicDescription format{};
   format.mSampleRate = rate;

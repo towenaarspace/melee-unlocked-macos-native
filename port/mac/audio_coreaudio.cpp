@@ -4,12 +4,16 @@
 // design unchanged: a lock-free ring written by the simulation, read by the device callback through
 // the shared Kaiser sinc resampler whose ratio follows the ring's fill to track the sound card's clock,
 // with the music pack (jukebox), voice chat and the settings menu ticks mixed in after it.
+// Auto sizes the ring like Windows Auto (host/audio.cpp, AudioBufferPolicy): it starts near the smallest queue
+// this device can hold (or where it settled last time), grows 4 ms after a gap while the game kept its pace, and
+// settles back 1 ms per 10 clean seconds. A match keeps its own queue, apart from what menus grew it to.
 // SPDX-License-Identifier: GPL-2.0-or-later
 #include "audio.h"
 #include "voice.h"
 #include "host.h"
 #include "audio_sinc.h"
 #include "audio_sample_conversion.h"
+#include "audio_buffer_policy.h"
 #ifndef MELEE_NO_SLIPPI
 #include "jukebox.h"
 #endif
@@ -22,6 +26,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <mutex>
+#include <sys/stat.h>
 #include <string>
 #include <vector>
 
@@ -59,6 +64,17 @@ bool g_follows_default = true;
 uint32_t g_device_rate = SAMPLE_RATE;
 uint16_t g_device_samples = 0;
 
+// Auto (Windows Auto's rules). The policy belongs to the callback once the device runs; other threads ask for a
+// change through g_reconfigure.
+constexpr int AUTO_FLOOR_MS = 10;
+AudioBufferPolicy g_policy;
+uint32_t g_floor_ms = AUTO_FLOOR_MS;
+std::string g_auto_key;
+std::atomic<bool> g_reconfigure{false};
+std::atomic<int> g_reconfigure_mode{0}, g_reconfigure_ms{0};
+std::atomic<int64_t> g_last_push_ns{0};   // when the game last handed over a block
+std::atomic<uint32_t> g_match_target_ms{0}, g_grows{0}, g_menu_grows{0};
+
 // Callback state (audio thread only).
 double g_phase = 0.0, g_rate = 1.0, g_fill_average = 0.0, g_skew = 0.0;
 bool g_priming = true;
@@ -73,6 +89,60 @@ FILE* g_trace = [] {
 std::mutex g_trace_mutex;
 int64_t now_ns() {
   return std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
+}
+
+// Where Auto settled on each device (and period), as Windows keeps it in audio-auto-v3.txt.
+std::string auto_memory_path() {
+  const char* home = std::getenv("HOME");
+  return home ? std::string(home) + "/.melee-unlocked/audio-auto-mac-v1.txt" : std::string();
+}
+int auto_memory_load(const std::string& device) {
+  const std::string path = auto_memory_path();
+  FILE* f = path.empty() ? nullptr : std::fopen(path.c_str(), "r");
+  if (!f) return 0;
+  char line[1024];
+  int found = 0;
+  while (std::fgets(line, sizeof line, f)) {
+    int ms = 0; char id[900] = {};
+    if (std::sscanf(line, "%d %899[^\r\n]", &ms, id) == 2 && device == id) found = ms;
+  }
+  std::fclose(f);
+  return found;
+}
+void auto_memory_save(const std::string& device, int ms) {
+  const std::string path = auto_memory_path();
+  if (path.empty() || device.empty()) return;
+  std::vector<std::string> keep;
+  if (FILE* f = std::fopen(path.c_str(), "r")) {
+    char line[1024];
+    while (std::fgets(line, sizeof line, f)) {
+      int old = 0; char id[900] = {};
+      if (std::sscanf(line, "%d %899[^\r\n]", &old, id) == 2 && device != id) keep.push_back(std::to_string(old) + " " + id);
+    }
+    std::fclose(f);
+  }
+  mkdir(path.substr(0, path.rfind('/')).c_str(), 0755);
+  if (FILE* f = std::fopen(path.c_str(), "w")) {
+    for (const auto& line : keep) std::fprintf(f, "%s\n", line.c_str());
+    std::fprintf(f, "%d %s\n", ms, device.c_str());
+    std::fclose(f);
+  }
+}
+
+// The queue to start Auto at: where this device settled last time, else 8 ms above its floor (the Windows
+// two-stage start: the Mac pulls a whole period per callback, as that path does).
+int auto_start_ms() {
+  const int remembered = g_auto_key.empty() ? 0 : auto_memory_load(g_auto_key);
+  return std::clamp(remembered > 0 ? remembered : (int)g_floor_ms + 8, (int)g_floor_ms, 120);
+}
+// Mode 0 Auto (adaptive from start_ms, never below the floor); 1 Low latency (the slider, fixed).
+void configure_policy(int mode, int ms) {
+  if (mode == 0) {
+    g_policy.configure(0, (int)g_floor_ms);
+    g_policy.target_ms = (uint32_t)ms;
+  } else g_policy.configure(1, std::max(10, ms));
+  g_match_target_ms.store(0);
+  g_target_ms.store(g_policy.target_ms);
 }
 
 void wav_header(FILE* f, uint32_t data_bytes, uint32_t rate = SAMPLE_RATE) {
@@ -113,7 +183,23 @@ void render(float* out, size_t frames) {
   const uint64_t write = g_ring_write.load(std::memory_order_acquire);
   uint64_t read = g_ring_read.load(std::memory_order_relaxed);
   const size_t fill = (size_t)(write - read);
-  // The slider can change while this callback runs. Use one snapshot per period.
+  if (g_reconfigure.exchange(false, std::memory_order_acq_rel))
+    configure_policy(g_reconfigure_mode.load(), g_reconfigure_ms.load());
+  // A match keeps its own queue: what menus grew it to is put back to the match's value when a match starts.
+  {
+    static bool was_gameplay = false;
+    const bool gameplay = g_gameplay.load(std::memory_order_relaxed);
+    if (g_policy.adaptive) {
+      if (!g_match_target_ms.load(std::memory_order_relaxed)) g_match_target_ms.store(g_policy.target_ms);
+      if (gameplay != was_gameplay) {
+        if (gameplay) { g_policy.target_ms = std::max(g_policy.floor_ms, g_match_target_ms.load()); g_policy.clean_frames = 0; }
+        else g_match_target_ms.store(g_policy.target_ms);
+      } else if (gameplay) g_match_target_ms.store(g_policy.target_ms);
+      g_target_ms.store(g_policy.target_ms, std::memory_order_relaxed);
+    }
+    was_gameplay = gameplay;
+  }
+  // The queue can change while this callback runs. Use one snapshot per period.
   const size_t target = SAMPLE_RATE * g_target_ms.load(std::memory_order_relaxed) / 1000;
   if (g_priming) {
     if (fill < target + (size_t)g_sinc.taps) {   // not enough queued yet: silence, no underrun counted
@@ -155,7 +241,14 @@ void render(float* out, size_t frames) {
     g_underruns.fetch_add(1, std::memory_order_relaxed);
     g_underrun_frames.fetch_add(starved, std::memory_order_relaxed);
     g_priming = true;   // refill to the target before playing again, as the Windows path does
-  }
+    // A gap because the game stopped handing over blocks (a load, a hitch) is not the buffer's fault; only a gap
+    // while the game kept its pace means the queue is too small for this Mac.
+    const int64_t quiet_ms = (now_ns() - g_last_push_ns.load(std::memory_order_relaxed)) / 1000000;
+    const bool game_stalled = quiet_ms > 10 + (int64_t)frames * 1000 / std::max<uint32_t>(g_device_rate, 1);
+    if (!game_stalled && g_policy.gap(starved, g_device_rate))
+      (g_gameplay.load(std::memory_order_relaxed) ? g_grows : g_menu_grows).fetch_add(1, std::memory_order_relaxed);
+  } else g_policy.clean((uint32_t)frames, g_device_rate);
+  if (g_policy.adaptive) g_target_ms.store(g_policy.target_ms, std::memory_order_relaxed);
   g_ring_read.store(read, std::memory_order_release);
 }
 
@@ -175,7 +268,7 @@ void callback(float* out, size_t frames) {
   for (size_t i = 0; i < frames * 2; ++i) out[i] = audio_pcm_float(out[i]);
 }
 
-// Mac modes: 0 Auto (256-frame periods, a 32 ms queue), 1 Low latency (128-frame periods, the queue
+// Mac modes: 0 Auto (256-frame periods, the queue sized as Windows Auto sizes it), 1 Low latency (128-frame periods, the queue
 // set by the slider). The Windows-only modes saved in a shared settings file play as Auto.
 bool open_device() {
   g_callback_ready.store(false, std::memory_order_release);
@@ -194,9 +287,15 @@ bool open_device() {
   g_device_rate = opened.rate;
   g_device_samples = (uint16_t)std::min<uint32_t>(opened.period_frames, 65535);
   g_sinc.build(g_device_rate);
-  const int target_ms = mode == 1 ? std::max(10, g_requested_buffer_ms.load()) : 32;
-  g_target_ms.store((uint32_t)target_ms);
   const uint32_t rate = std::max<uint32_t>(g_device_rate, 1);
+  // The smallest ring that never runs dry by design: one device period taken per callback, one 5 ms block handed
+  // over at a time, 2 ms of scheduling slack (Windows' two-stage floor).
+  const uint32_t period_ms = (uint32_t)(((uint64_t)opened.period_frames * 1000 + rate - 1) / rate);
+  g_floor_ms = std::max<uint32_t>(AUTO_FLOOR_MS, period_ms + 5 + 2);
+  g_auto_key = (opened.uid.empty() ? opened.name : opened.uid) + " period " + std::to_string(opened.period_frames);
+  configure_policy(mode, mode == 0 ? auto_start_ms() : g_requested_buffer_ms.load());
+  g_grows.store(0); g_menu_grows.store(0);
+  const int target_ms = (int)g_policy.target_ms;
   g_engine_period_us.store((uint32_t)((uint64_t)opened.period_frames * 1000000 / rate));
   // What the device adds after the game's queue: one period plus its own latency and safety offset.
   g_device_queue_ms.store((uint32_t)(((uint64_t)opened.period_frames + opened.device_latency_frames) * 1000 / rate));
@@ -205,9 +304,10 @@ bool open_device() {
   slippi::jukebox::set_output_rate(g_device_rate);
 #endif
   g_callback_ready.store(true, std::memory_order_release);
-  log("audio: coreaudio (%s%s), %u Hz, %u-frame periods, device latency %u frames, buffer %d ms",
+  log("audio: coreaudio (%s%s), %u Hz, %u-frame periods, device latency %u frames, buffer %d ms%s",
       opened.name.empty() ? "unnamed device" : opened.name.c_str(), opened.follows_default ? ", system output" : "",
-      g_device_rate, opened.period_frames, opened.device_latency_frames, target_ms);
+      g_device_rate, opened.period_frames, opened.device_latency_frames, target_ms,
+      mode == 0 ? (" (Auto, floor " + std::to_string(g_floor_ms) + " ms)").c_str() : " (Low latency)");
   return true;
 }
 }  // namespace
@@ -230,9 +330,16 @@ void audio_set_asio(const char*, int) {}
 std::vector<std::string> audio_list_asio_drivers() { return {}; }
 bool audio_asio_info(AsioStatus*) { return false; }
 void audio_set_buffering(int mode, int milliseconds) {
-  g_requested_mode.store(mode == 1 ? 1 : 0);
+  const int m = mode == 1 ? 1 : 0;
+  const bool changed = m != g_requested_mode.load() || (m == 1 && milliseconds != g_requested_buffer_ms.load());
+  g_requested_mode.store(m);
   g_requested_buffer_ms.store(std::clamp(milliseconds, 5, 200));
-  g_target_ms.store(mode == 1 ? std::clamp(milliseconds, 10, 200) : 32);
+  if (!changed) return;
+  // Auto keeps its own queue; switching modes or moving the Low latency slider hands the callback a new one.
+  const int ms = m == 0 ? auto_start_ms() : std::clamp(milliseconds, 10, 200);
+  g_reconfigure_mode.store(m); g_reconfigure_ms.store(ms);
+  if (g_device) g_reconfigure.store(true, std::memory_order_release);
+  else g_target_ms.store((uint32_t)ms);
 }
 uint32_t audio_target_ms() { return g_target_ms.load(); }
 uint32_t audio_device_queue_ms() { return g_device_queue_ms.load(); }
@@ -267,7 +374,16 @@ void audio_reset_stream() {
   if (wav) g_open = true;
 }
 void audio_close() {
-  if (g_device) { mac_audio::close(); g_device = false; }
+  if (g_device) {
+    mac_audio::close();
+    g_device = false;
+    if (g_policy.adaptive) {
+      const uint32_t match = g_match_target_ms.load() ? g_match_target_ms.load() : g_policy.target_ms;
+      if (g_remember && !g_wav) auto_memory_save(g_auto_key, (int)match);   // the match's queue, not a menu's
+      log("audio: Auto ended at %u ms (floor %u ms, %u increases after gaps, %u more in menus; matches at %u ms)",
+          g_policy.target_ms, g_floor_ms, g_grows.load(), g_menu_grows.load(), match);
+    }
+  }
   if (g_wav) {
     std::fseek(g_wav, 0, SEEK_SET);
     wav_header(g_wav, g_wav_bytes);
@@ -296,6 +412,7 @@ static void push_ordered(const uint8_t* samples, size_t bytes, bool little_endia
       g_ring[(write + i) & RING_MASK][1] = converted[i * 2 + 1];
     }
     g_ring_write.store(write + frames, std::memory_order_release);
+    g_last_push_ns.store(now_ns(), std::memory_order_relaxed);
     g_frames += frames;
   }
 }

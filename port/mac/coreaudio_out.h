@@ -27,6 +27,7 @@ struct Opened {
   uint32_t period_frames = 0;       // the I/O buffer CoreAudio granted this process
   uint32_t device_latency_frames = 0;   // the device's own latency, safety offset and stream latency
   std::string name;                 // the device that plays
+  std::string uid;                  // its CoreAudio UID (the system output's current device when following it)
   bool follows_default = false;     // the system output: switching it in macOS moves the game with it
 };
 
