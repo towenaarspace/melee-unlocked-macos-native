@@ -1008,14 +1008,30 @@ static const u8* early_pad(int count, int frame, int latest)
 
 #include "mu_online_prediction.inc"
 
+/* A stick as the game will read it, so a change the game ignores never costs the other side a rollback (12-21,
+ * Devenjuice at 100 ms: half of one opponent's frames differed from the one before). First the game's own clamp
+ * (HSD_PadClampCheck3 with gmMain's settings: radius 80, no shift), the same float steps: a stick wobbling at the
+ * rim comes out the same, and the game's clamp leaves the result as it is (inside the circle it changes
+ * nothing). Then each axis at or under 22 is zero: fighters zero an axis at or under 0.2875 of 80 (fighter.c,
+ * ftCommonData's stick deadzones), and the pause camera and menu, the only other readers, are not online. Both
+ * machines play the cleaned pad: the sender cleans it before using and sending it (early_input_rules.h
+ * clean_stick does the same steps). */
+static void clean_stick(s8* x, s8* y)
+{
+    const f32 r = sqrtf(((f32) *x * (f32) *x) + ((f32) *y * (f32) *y));
+    if (r > 80.0F) {
+        const f32 nx = ((f32) *x * 80.0F) / r, ny = ((f32) *y * 80.0F) / r;
+        *x = (s8) nx;
+        *y = (s8) ny;
+    }
+    if (*x >= -22 && *x <= 22) *x = 0;
+    if (*y >= -22 && *y <= 22) *y = 0;
+}
+
 static void clamp_stick_at_rest(PADStatus* pad)
 {
-    if (pad->stickX >= -2 && pad->stickX <= 2 && pad->stickY >= -2 && pad->stickY <= 2) {
-        pad->stickX = pad->stickY = 0;
-    }
-    if (pad->substickX >= -2 && pad->substickX <= 2 && pad->substickY >= -2 && pad->substickY <= 2) {
-        pad->substickX = pad->substickY = 0;
-    }
+    clean_stick(&pad->stickX, &pad->stickY);
+    clean_stick(&pad->substickX, &pad->substickY);
 }
 
 int mu_online_pad_renew(PADStatus* stat)

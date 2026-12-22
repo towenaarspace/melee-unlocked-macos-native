@@ -159,7 +159,7 @@ void run(bool public_room, bool creating) {
     HINTERNET socket = WinHttpWebSocketCompleteUpgrade(upgrade.handle, 0);
     if (!socket) throw std::runtime_error("YouGame refused the room connection.");
     live_socket = socket;
-#ifdef __APPLE__
+#ifndef _WIN32
     // The upgrade's one-second read timeout would disconnect a quiet party.
     // Closing the handle on leave wakes the receiver even when nobody sends.
     DWORD idle_timeout = 0;
@@ -208,13 +208,12 @@ void run(bool public_room, bool creating) {
         plan = state; hosting = state.hosting();
       }
       if (launch) {
+        // A game that cannot open ends this Start, never the party (its members would all lose the room).
         const std::string reason = callbacks.available(plan.variant);
-        if (!reason.empty()) throw std::runtime_error(reason);
-        callbacks.launch(plan.variant, plan.arena, hosting, hosting ? ready_file : std::string());
+        if (!reason.empty()) { game_ended(plan.arena, reason); launch_at = 0; }
+        else callbacks.launch(plan.variant, plan.arena, hosting, hosting ? ready_file : std::string());
       }
-#ifdef __APPLE__
-      if (!plan.launching) launch_at = 0;   // game closed before writing its ready file
-#endif
+      if (!plan.launching) launch_at = 0;   // the game closed before it hosted a room
       if (launch_at) {
         // Owner 12-13: Start opens a Friends room in the host's game (no arena). Its code, once the game hosts it,
         // goes to every member, whose launcher opens their game into it.
@@ -240,8 +239,10 @@ void run(bool public_room, bool creating) {
           { std::lock_guard<std::mutex> lock(mutex); state.host_ready(code); }
           rtrace("start: the host's game holds Friends room " + code);
           launch_at = 0; notify();
-        } else if (GetTickCount64() - launch_at > 90000)
-          throw std::runtime_error("Your game could not open the room. Close it and press Start again.");
+        } else if (GetTickCount64() - launch_at > 90000) {
+          launch_at = 0;
+          game_ended(plan.arena, "Your game could not open the room. Close it and press Start again.");
+        }
       }
       flush(socket);
       json frame;
@@ -306,13 +307,15 @@ void open(const std::string& code, int variant, bool public_room, int privacy, c
   notify();
 }
 void start() { std::lock_guard<std::mutex> lock(mutex); commands.push_back(1); }
-#ifdef __APPLE__
-void game_ended(const std::string& arena) {
+void game_ended(const std::string& arena, const std::string& error) {
   bool changed;
-  { std::lock_guard<std::mutex> lock(mutex); changed = state.game_ended(arena); }
-  if (changed) notify();
+  {
+    std::lock_guard<std::mutex> lock(mutex);
+    changed = state.game_ended(arena.empty() ? state.arena : arena);
+    if (changed && !error.empty()) state.error = error;
+  }
+  if (changed) { rtrace("game ended" + (error.empty() ? std::string() : ": " + error)); notify(); }
 }
-#endif
 void allow(const std::string& user) {
   std::lock_guard<std::mutex> lock(mutex);
   if (!user.empty()) state.invited.insert(State::lower(user));

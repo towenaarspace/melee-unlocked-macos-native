@@ -584,8 +584,12 @@ static void skin_pose(Fighter* fp, MuSkinFighter* s, int borrow)
         animated = skin_animated(g);
         for (k = 0; k < 9; k++) {
             /* Driven by the animation or by the game's own code (hair, head turns, scaling): the
-             * value is the costume's. Resting: the skin's own rest, as its file shows offline. */
-            const int driven = (animated >> k) & 1 || memcmp(&now.v[k], &s->disc_rest[i].v[k], sizeof(f32)) != 0;
+             * value is the costume's. Resting: the skin's own rest, as its file shows offline.
+             * Rotations always follow the costume: the animation's rotations only fit a skin whose
+             * bones point as Melee's do, and a skin exported in a T-pose put every bone a move leaves
+             * alone back into the T-pose (shield and other moves, 12-01 and 12-20 reports). Bone
+             * lengths and sizes (translate, scale) keep the skin's own rest: its proportions. */
+            const int driven = k < 3 || (animated >> k) & 1 || memcmp(&now.v[k], &s->disc_rest[i].v[k], sizeof(f32)) != 0;
             out.v[k] = driven ? now.v[k] : s->skin_rest[i].v[k];
         }
         v->rotate.x = out.v[0]; v->rotate.y = out.v[1]; v->rotate.z = out.v[2];

@@ -445,6 +445,10 @@ bool nkit_convert(File& in, const fs::path& out_path, const Progress& progress, 
   }
 
   const fs::path part = fs::path(out_path).concat(".part");
+  // The folder may not exist yet (the launcher's Disc folder on a new install): the CISO and RVZ paths
+  // made it, this one did not, so an NKit disc failed with "Could not write the disc image to" (12-21).
+  std::error_code dir_ec;
+  fs::create_directories(out_path.parent_path(), dir_ec);
   bool ok = false;
   struct Remove { const fs::path& p; bool* ok; ~Remove() { if (!*ok) { std::error_code e; fs::remove(p, e); } } } cleanup{part, &ok};
   File out;

@@ -2472,7 +2472,8 @@ std::string room_disc(int variant) {
   return {};
 }
 std::string room_available(int variant) {
-  if (g_playing) return "Close your current game before joining this room.";
+  // A Source Port game already open takes the room over (hand_friends_room_to_running_game); any other game cannot.
+  if (g_playing && !running_game_window(true)) return "Close your current game before joining this room.";
   if (g_iso.empty()) return "Choose your Melee USA 1.02 disc first.";
   if (!source_available()) return "Install the Source Port build first.";
   if ((variant == 1 || variant == 2) && room_disc(variant).empty())
@@ -4047,6 +4048,8 @@ LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
 #endif
     case WM_APP_GAME_DONE:
       g_playing = false; g_start_pressed_until = 0;
+      launcher::yglobby::game_room_gone();   // before the party may Start again: never the closed game's room
+      launcher::room::game_ended();          // the party is back in the launcher: its Start works again
       launcher::skin::repaint();
       guess_main_from_replays();   // the picture follows the character just played (until you pick your mains)
       // A player report (12-04): "Play unranked" in the launcher while signed out went on to Slippi Unranked, and on
@@ -4112,8 +4115,9 @@ LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     case WM_APP_ROOM_LAUNCH: {
       std::unique_ptr<RoomLaunch> launch(reinterpret_cast<RoomLaunch*>(lp));
       if (!launch) return 0;
-      if (own_sign_in_first("room")) return 0;
+      if (own_sign_in_first("room")) { launcher::room::game_ended(); return 0; }   // Start again after signing in
       if (const std::string error = room_available(launch->variant); !error.empty()) {
+        launcher::room::game_ended();
         MessageBoxW(hwnd, widen(error).c_str(), L"YouGame room", MB_OK | MB_ICONINFORMATION);
         return 0;
       }
@@ -4123,9 +4127,9 @@ LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
       // (launcher_room.cpp reads the host game's room and hands it on).
       if (launch->host) {
         log_line("room: Start: your game opens the Friends room");
-        launcher::yglobby::create_room(launcher::yglobby::room_settings_public());
+        launcher::yglobby::start_party_room(launcher::room::current().code);
       } else {
-        if (!::yougame::friends_room_contract::valid_code(launch->code)) { log_line("room: Start had no Friends room code"); return 0; }
+        if (!::yougame::friends_room_contract::valid_code(launch->code)) { log_line("room: Start had no Friends room code"); launcher::room::game_ended(); return 0; }
         log_line("room: Start: your game joins the host's Friends room");
         if (g_playing || running_game_window()) {
           if (!hand_friends_room_to_running_game(true, launch->code, 6, false, {}, {}, {}))
@@ -4176,7 +4180,10 @@ LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         if (!opened && (launcher::yougame::account().signed_in || launcher::room::test_loopback_room())) {
           opened = true;
           const std::string request = std::getenv("MELEE_LAUNCHER_TEST_ROOM");
+          const bool dialog = std::getenv("MELEE_LAUNCHER_TEST_ROOM_DIALOG") != nullptr;   // as Create room: Public, Teams, 3 stocks
+          if (dialog) { launcher::yglobby::set_room_rules_want(1, 3, 0xFF); launcher::yglobby::set_room_settings_want(0, 6, ""); }
           launcher::room::open(request == "create" ? std::string() : request, 0, true);
+          if (dialog) launcher::yglobby::bind_room_options(launcher::room::current().code);
         }
         const auto room = launcher::room::current();
         if (room.can_start() && std::getenv("MELEE_LAUNCHER_TEST_ROOM_START")) launcher::room::start();

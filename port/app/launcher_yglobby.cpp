@@ -1371,6 +1371,7 @@ std::atomic<bool> g_game_running{false};   // owner 12-04: the game's page had i
 void work(std::string version) {
   ULONGLONG next_round = 0, next_lobby = 0, next_friends = 0, next_app = 0, next_board = 0;
   std::map<std::string, std::string> board;   // the public rank board: username -> picture
+  int lobby_misses = 0, friend_misses = 0;    // room list and player list reads that failed in a row
   while (!g_worker_quit.load()) {
     std::this_thread::sleep_for(std::chrono::milliseconds(500));
     HWND w = g_window_for_worker.load(), v = g_view_for_worker.load();
@@ -1407,10 +1408,14 @@ void work(std::string version) {
       const auto directory = rs == 200 ? json::parse(rows, nullptr, false) : json();
       const auto list = directory.is_object() ? directory.find("rooms") : directory.end();
       if (list != directory.end() && list->is_array()) {
-        parse_rooms(*list, l.data); l.lobby = SRC_OK;
+        parse_rooms(*list, l.data); l.lobby = SRC_OK; lobby_misses = 0;
       } else {
-        l.lobby = rs == 0 ? SRC_OFFLINE : SRC_NOT_YET;
-        next_lobby = now + kBackoff;
+        // One refused or dropped read is tried again soon. It used to wait five minutes, so rooms opened meanwhile were
+        // missing and closed ones stayed (12-21, TheOP: "it does not always list it"; two PCs behind one address share
+        // YouGame's read limit). A list nobody has confirmed for a while is not shown as current.
+        next_lobby = now + (rs == 429 ? 2 * kEvery : kEvery);
+        ++lobby_misses;
+        if (lobby_misses >= 4 || l.lobby != SRC_OK) { l.lobby = rs == 0 ? SRC_OFFLINE : SRC_NOT_YET; l.data.rooms.clear(); }
       }
     }
     // 2. you, your rank and your friends, with the launcher's own sign-in
@@ -1426,8 +1431,15 @@ void work(std::string version) {
           const int st = launcher::yougame::site_get(std::string("/api/games/") + kSlug + "/social?part=players", &body);
           trace("round: signed-in players status %d", st);
           const json j = st == 200 ? json::parse(body, nullptr, false) : json();
-          if (j.is_object() && j.count("players")) { parse_players(j["players"], l.data); l.friends = SRC_OK; }
-          else { l.friends = SRC_NOT_YET; next_friends = now + kBackoff; }
+          if (j.is_object() && j.count("players")) { parse_players(j["players"], l.data); l.friends = SRC_OK; friend_misses = 0; }
+          else {   // tried again soon, as the room list: for five minutes everyone kept the status of the last read
+            next_friends = now + (st == 429 ? 2 * kEvery : kEvery);
+            if (++friend_misses >= 4 || l.friends != SRC_OK) {
+              l.friends = SRC_NOT_YET;
+              for (auto& p : l.data.players) p.in_match = false;   // not known any more
+              l.data.me.in_match = false;
+            }
+          }
           if (l.friends == SRC_OK) {   // and your friends who are on YouGame but not in the game (the Friends tab, Invite)
             std::string fb; const int fs = launcher::yougame::site_get(std::string("/api/games/") + kSlug + "/social?part=friends", &fb);
             trace("round: friends list status %d", fs);
@@ -1564,6 +1576,11 @@ Data data_raw() {
         p.in_match = false;
       }
     }
+    // YouGame's "in_match" covers everyone whose launcher or game holds any room, the players' shared world included: on
+    // 12-21 it named 8 players while YouGame's own count of matches was 0, so people sitting in the launcher read
+    // "In a match". It counts only with a sign of a match: their launcher says which character they are playing now, or
+    // YouGame offers the match to watch.
+    p.in_match = p.in_match && (!p.watch_room.empty() || g_playing.count(low(p.code)) != 0);
     if (p.in_match) {   // in a match: the character they are playing now, when their launcher shares it
       auto now_it = g_playing.find(low(p.code));
       if (now_it != g_playing.end()) { p.main = now_it->second; continue; }
@@ -1603,6 +1620,9 @@ Data data() {
   // A locally signed-in account absent from the service roster is not counted as confirmed online.
   if (d.me_known && !d.me.name.empty() && !g_preview) {
     Player you = d.me;
+    // This PC knows better than YouGame's last read: no game open here, or no match being played in it, is no match
+    // (12-21, TheOP: "says im in a match when im just in the launcher").
+    you.in_match = you.in_match && g_game_running.load() && g_playing_mine >= 0;
     you.you = true; you.friend_ = false; you.link = 0; you.hidden = d.players_known && !d.me_listed;
     d.players.insert(d.players.begin(), you);
   }
@@ -2831,6 +2851,15 @@ int main_of_user(const std::wstring& username) {
   return -1;
 }
 bool game_running() { return g_game_running.load(); }
+// The game closed: the room it wrote (lobby-now.json, trusted for ten seconds) went with it. A Start pressed at once read
+// that old room and sent the whole party into it.
+void game_room_gone() {
+  std::wstring file; { std::lock_guard<std::mutex> lk(g_board_mx); file = g_board_file; }
+  const size_t slash = file.find_last_of(L"\\/");
+  if (slash == std::wstring::npos) return;
+  std::error_code ec;
+  std::filesystem::remove(std::filesystem::path(file.substr(0, slash + 1) + L"lobby-now.json"), ec);
+}
 void set_game_running(bool on) { if (on && !g_game_running.load()) g_reopened.store(true); g_game_running.store(on); }
 void game_wants_view() {
   if (GetTickCount64() >= g_game_view_until.load()) g_reopened.store(true);   // first ask in a while: a round now
@@ -3126,6 +3155,20 @@ void create_room(bool is_public) {
   int want = is_public ? 1 : 0;
   g_public_want = want;
   if (g_cb.play) g_cb.play(6);
+}
+// The Create room dialog's rules and settings belong to the party it opened: each Start of that party uses them (they were
+// spent by the first), and a party opened any other way never gets them.
+struct RoomOptions { std::string code, rules, settings; } g_room_options;
+void bind_room_options(const std::string& code) {
+  g_room_options.code = code;
+  g_room_options.rules = take_room_rules_want();
+  g_room_options.settings = take_room_settings_want();
+}
+void start_party_room(const std::string& code) {
+  const bool own = !code.empty() && g_room_options.code == code;
+  g_rules_want = own ? g_room_options.rules : std::string();
+  g_settings_want = own ? g_room_options.settings : std::string();
+  create_room(room_settings_public());
 }
 void play(int queue) { if (g_cb.play) g_cb.play(queue); }
 void open_yougame_page() { open_yougame(L"/g/" + wide(kSlug)); }

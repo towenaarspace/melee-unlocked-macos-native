@@ -1542,6 +1542,9 @@ TickResult tick() {
   in::yglobby_tick();
   // The game has ended: a queue's next replay, a crash report offer.
   if (in::g_game_done.exchange(false) && !in::start_yougame_older()) {
+#ifndef __APPLE__
+    in::party_game_closed();   // the party is back in the launcher: its Start works again
+#endif
     const int code = in::g_game_code.load();
     if (in::crash_newer_than_launch()) in::g_crash_offer = "Melee Unlocked stopped with an error. Send the crash report to the developer?";
     if (in::g_replay_active && in::g_export.rendering) {

@@ -182,7 +182,17 @@ int serve_web(int argc, char** argv) {
     }).detach();
   std::printf("BRIDGE %s %s %s %s\n", bridge_url().c_str(), token.c_str(), a.name.c_str(), a.code.c_str());
   std::fflush(stdout);
-  while (std::getchar() != EOF) {}
+  // "GET <path>" on stdin: that page of the site as this account sees it (who is online, and their status).
+  std::string line;
+  for (int c; (c = std::getchar()) != EOF;) {
+    if (c != '\n') { if (c != '\r' && line.size() < 512) line += (char)c; continue; }
+    if (line.rfind("GET /api/", 0) == 0) {
+      int status = 0; std::string body, why;
+      site_call("GET", line.substr(4), "", &status, &body, &why);
+      std::printf("GOT %d %s\n", status, body.empty() ? why.c_str() : body.c_str()); std::fflush(stdout);
+    }
+    line.clear();
+  }
   return 0;
 }
 

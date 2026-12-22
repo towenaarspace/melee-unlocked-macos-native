@@ -82,9 +82,17 @@ int main() {
   pad(a, 0, 0, 0, 0, 0, 43); pad(b, 0, 0, 0, 0, 0, 255); CHECK(!matters(a, b));
   pad(a, 0, 0, 0, 0, 0, 0, 42); pad(b, 0, 0, 0, 0, 0, 0, 43); CHECK(matters(a, b));
 
-  // Rest clamp: within two of neutral on both axes of a stick is zero; one axis out keeps both.
+  // Stick cleaning: the game's clamp to the radius-80 circle, then an axis inside Melee's deadzone (22 or
+  // less) is zero and the other stays.
   pad(a, 0, 2, -2, 1, 2); clamp_rest(a); CHECK(a[2] == 0 && a[3] == 0 && a[4] == 0 && a[5] == 0);
-  pad(a, 0, 3, -2, 0, 3); clamp_rest(a); CHECK((int8_t)a[2] == 3 && (int8_t)a[3] == -2 && a[4] == 0 && (int8_t)a[5] == 3);
+  pad(a, 0, 3, -2, 0, 3); clamp_rest(a); CHECK(a[2] == 0 && a[3] == 0 && a[4] == 0 && a[5] == 0);
+  pad(a, 0, 64, 22, -23, 15); clamp_rest(a); CHECK((int8_t)a[2] == 64 && a[3] == 0 && (int8_t)a[4] == -23 && a[5] == 0);
+  pad(a, 0, 23, -22, 0, 0); clamp_rest(a); CHECK((int8_t)a[2] == 23 && a[3] == 0);
+  pad(a, 0, 100, 15, 0, 0); clamp_rest(a); CHECK((int8_t)a[2] == 79 && a[3] == 0);   // 79.1, 11.9 after the clamp
+  pad(a, 0, 90, 30, 0, 0); clamp_rest(a); CHECK((int8_t)a[2] == 75 && (int8_t)a[3] == 25);
+  pad(a, 0, 91, 30, 0, 0); clamp_rest(a); CHECK((int8_t)a[2] == 75 && (int8_t)a[3] == 25);   // rim wobble: the same pad
+  pad(a, 0, -127, -127, 0, 0); clamp_rest(a); CHECK((int8_t)a[2] == -56 && (int8_t)a[3] == -56);
+  pad(a, 0, 79, 10, 0, 0); clamp_rest(a); CHECK((int8_t)a[2] == 79 && a[3] == 0);
   pad(a); CHECK(neutral(a));
   pad(a, 0x0100); CHECK(!neutral(a));
   pad(a, 0, 0, 0, 0, 0, 43); CHECK(!neutral(a));

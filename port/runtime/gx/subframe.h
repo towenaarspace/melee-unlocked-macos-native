@@ -78,6 +78,8 @@ uint64_t& subframe_fighter_joined();
 uint64_t& subframe_fighter_rejected();   // bones whose move stretched: lent to no part
 StageSplitAudit& subframe_stage_split_audit();
 
+// Rollback continuation (SubFrameSolver, below) is on: MELEE_ROLLBACK_CONTINUE=0 turns it off for A/B comparison.
+bool rollback_continue_enabled();
 class SubFrameSolver {
  public:
   // Thresholds for treating a per-frame delta as a discontinuity (world units / radians).
@@ -162,10 +164,35 @@ class SubFrameSolver {
   mutable std::vector<float> shown_game_, pending_game_;   // beside *_xyz_: the game's own pose of that draw in that tick
   mutable uint64_t shown_sequence_ = 0, pending_sequence_ = 0, glide_sequence_ = 0;
   mutable double glide_t0_ = 0;
+  mutable double glide_span_ = 0.5;          // ticks the glide fades over: half a tick, a rollback's correction the rest of its tick
   mutable std::vector<float> glide_vec_;      // per draw: the rigid offset (x, y, z) at full strength
   mutable std::vector<uint8_t> glide_has_;    // per draw: 1 when it glides this tick
   uint64_t glide_rows(size_t i) const;
   void predict_glide(double t, std::vector<DrawMatrices>& out) const;
+  // Rollback continuation (12-21, Predict ahead): a rollback's corrected frame cannot pair with the frame before it (that
+  // one was mispredicted), and holding every draw at its exact pose for the whole tick froze the picture on every
+  // rollback, 20 to 30 times a second at 100 ms. Instead the tick continues what was on screen: the camera keeps the
+  // step of the last real tick (the same single transform for every unpaired draw, so the stage stays rigid), and each
+  // fighter moves as one piece (all its draws, and the shield or item at it) by its own motion over the last real
+  // tick, both taken from what the game itself had then. Nothing is held while something attached to it moves.
+  // MELEE_ROLLBACK_CONTINUE=0 turns it off (the full hold), for A/B comparison only.
+  bool rollback_continue_ = false;
+  std::shared_ptr<AuthoredPose> rollback_camera_prev_;   // the camera one real step before this frame's
+  float last_camera_step_[12] = {};
+  bool has_last_camera_step_ = false;
+  mutable std::vector<ShownDraw> before_;      // the tick before the shown one: the game's pose per draw
+  mutable std::vector<float> before_game_;
+  mutable uint64_t before_sequence_ = 0;
+  mutable uint64_t rb_sequence_ = 0;
+  mutable std::vector<uint64_t> rb_slots_;     // per draw: its position matrix rows (HUD none)
+  mutable std::vector<int8_t> rb_group_;       // per draw: the fighter group it moves with, -1 none
+  mutable float rb_vec_[8][3] = {};            // per group: its motion over one tick
+  mutable bool rb_ok_[8] = {};
+  void rollback_prepare() const;
+  // MELEE_SUBFRAME_TRACE=<file> (tests): one line per built frame, the sequence, phase, whether it is a rollback's frame,
+  // each fighter's drawn position (median of its draws' first rows) and the stage's, to measure motion through rollbacks.
+  void rollback_trace(const char* path, double t, const std::vector<DrawMatrices>& out, bool rollback) const;
+  uint64_t shown_rows(size_t i) const { return rollback_continue_ && i < rb_slots_.size() ? rb_slots_[i] : glide_rows(i); }
   bool menu_mode_ = false;
   mutable SubFrameStats stats_;
 };

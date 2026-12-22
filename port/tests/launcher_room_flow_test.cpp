@@ -65,6 +65,39 @@ int main() {
   h2.members["c-guest"].ready = true; h2.members["c-host"].ready = true; h2.admitted.insert("c-guest");   // as its hello would
   assert(h2.start()); h2.host_ready("bad#code"); assert(h2.arena == "placeholder1" && h2.started);
 
+  // 4b. The host's game closes and it Starts again (12-21, TheOP: the party stayed "starting" until everyone left it):
+  //     every member's game opens once per Start, also when the new room has the same code or theirs is still open.
+  {
+    State h = host, g = guest;
+    assert(!h.can_start());
+    assert(h.game_ended(h.arena) && !h.started && !h.launching && !h.launch_due && h.connected);
+    assert(g.game_ended(g.arena) && !g.started);
+    const json old_start = {{"kind", "mu-launcher-room"}, {"variant", 0}, {"name", "x"}, {"arena", g.arena}, {"started", true}, {"run", g.run}};
+    g.receive({{"t", "msg"}, {"from", "c-host"}, {"d", old_start}});
+    assert(!g.started && !g.launch_due);   // the Start whose game this player closed does not open it again
+    for (const char* code : {"mk5s6ofc6ib0", "secondroom12", "thirdroom123"}) {
+      if (g.connected && !g.started) { g.ready(true); relay(g, "c-guest", h, "c-host"); }
+      assert(h.can_start() && h.start());
+      const int run = h.run;
+      h.launch_due = false; h.host_ready(code);
+      relay(h, "c-host", g, "c-guest");
+      assert(g.launch_due && g.started && g.arena == code && g.run == run);
+      g.launch_due = false;
+      h.describe("c-guest"); relay(h, "c-host", g, "c-guest");
+      assert(!g.launch_due);
+      assert(h.game_ended(code));          // the guest's game stays open: the next Start still reaches it
+    }
+    // A Start whose game never opened a room gives the party back too.
+    assert(h.start() && h.game_ended(h.arena) && h.can_start());
+    // A host from before 1.1.4 names no run: its next Start is known by its new room, the ended one stays closed.
+    State o = guest; assert(o.game_ended(o.arena));
+    json d = {{"kind", "mu-launcher-room"}, {"variant", 0}, {"name", "x"}, {"arena", o.arena}, {"started", true}};
+    o.receive({{"t", "msg"}, {"from", "c-host"}, {"d", d}}); assert(!o.launch_due);
+    d["arena"] = "anotherroom1"; o.receive({{"t", "msg"}, {"from", "c-host"}, {"d", d}}); assert(o.launch_due && o.arena == "anotherroom1");
+    // Wrong types from the wire change nothing.
+    State w = guest; d["run"] = "x"; d["started"] = 1; w.receive({{"t", "msg"}, {"from", "c-host"}, {"d", d}}); assert(!w.launch_due);
+  }
+
   // 5. Thousands of random sequences: the room code changes at most once (at Start), never to an invalid code,
   //    a guest launches at most once per change, and nothing throws.
   std::mt19937 rng(20261213);

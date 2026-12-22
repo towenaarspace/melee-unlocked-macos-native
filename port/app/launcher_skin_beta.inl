@@ -90,9 +90,11 @@ void open_seat(HDC dc, double x, double y, double d) {
   const double k = dpi() / 96.0; Gdiplus::Pen pen(gc(P.dim, 200), (float)(1.2 * k)); pen.SetDashStyle(Gdiplus::DashStyleDash);
   g.DrawEllipse(&pen, (float)((x + 0.6) * k), (float)((y + 0.6) * k), (float)((d - 1.2) * k), (float)((d - 1.2) * k));
 }
-// Who is in, then a ring per open seat; "vs" between the sides of a team room.
+// Who is in, then a ring per open seat; "vs" between the sides of a team room. As many seats as the room has, up to
+// the 8 a launcher party room holds (12-21 owner screenshot: "3/8", "8 seats" and six rings, a "vs" in an FFA room).
+constexpr int kMostSeatsShown = 8;
 double seats(HDC dc, const launcher::yglobby::Room& r, double x, double y, double px, double right, bool paint = true) {
-  const int size = std::clamp(r.size, 1, 6), in = std::clamp(r.players, 0, size);
+  const int size = std::clamp(r.size, 1, kMostSeatsShown), in = std::clamp(r.players, 0, size);
   const int half = r.mode == 1 || size == 6 ? size / 2 : 0;
   for (int k = 0; k < size && x + px <= right; ++k) {
     if (half && k == half) {
@@ -188,6 +190,7 @@ void picker_button(HDC dc, double x, double y, bool pub = false);
 // The open chat windows where the last paint drew them (beta_dms): the page's text boxes are windows of their own and
 // showed through them (owner 12-08), so a box under one hides.
 std::vector<RECT> g_dm_rects;
+std::vector<std::wstring> g_spaced_names;   // spaced names an @mention may name (keep_mentions_whole, below)
 bool under_dm_window(const RECT& r) { for (const auto& w : g_dm_rects) { RECT x; if (IntersectRect(&x, &w, &r)) return true; } return false; }
 void split_to(double pointer_x) {
   g_split = std::clamp(pointer_x - 6 - kRoomsL, 360.0, 478.0);
@@ -320,7 +323,7 @@ double join_card(HDC dc, const launcher::yglobby::Data& d, const SeenRoom& seen,
   tx(dc, r->name, x + 10, y + 26, g_f13b, RGB(255, 255, 255), w - 20);
   for (size_t i = 0; i < rows.size(); ++i) words_line(dc, rows[i], x + 10, y + 45 + 16 * i, x + w - 10);
   double dx = x + 12;
-  for (int k = 0; k < std::clamp(r->size, 1, 6); ++k, dx += 10) dot(dc, dx, y + 77 + extra, 6, k < r->players ? kOk : P.line_strong);
+  for (int k = 0; k < std::clamp(r->size, 1, kMostSeatsShown); ++k, dx += 10) dot(dc, dx, y + 77 + extra, 6, k < r->players ? kOk : P.line_strong);
   tx(dc, std::to_wstring(r->players) + L"/" + std::to_wstring(r->size), dx + 4, y + 69 + extra, g_f12, P.text2);
   room_button(dc, *r, index, x + w - 118, y + 67 + extra, 107, 22);
   return y + kJoinCardH + extra + kJoinCardGap;
@@ -672,6 +675,11 @@ void beta_chat(HDC dc, const launcher::yglobby::Data& d, double rt, double rb) {
   g_chat_hit_codes.clear(); g_chat_hit_names.clear();
   g_react_line_ids.clear(); g_react_chip_hits.clear(); g_react_tip = {};
   const std::wstring my_name = d.me.name, my_code = d.me.code;
+  g_spaced_names.clear();
+  for (const auto& l : pc.lines) if (l.name.find(L' ') != std::wstring::npos && g_spaced_names.size() < 400 &&
+                                     std::find(g_spaced_names.begin(), g_spaced_names.end(), l.name) == g_spaced_names.end()) g_spaced_names.push_back(l.name);
+  for (const auto& pl : d.players) if (pl.name.find(L' ') != std::wstring::npos && g_spaced_names.size() < 400 &&
+                                       std::find(g_spaced_names.begin(), g_spaced_names.end(), pl.name) == g_spaced_names.end()) g_spaced_names.push_back(pl.name);
   auto names_me = [&](const std::wstring& body) {
     for (const std::wstring& n : {my_name, my_code}) {
       if (n.empty()) continue;
@@ -1196,6 +1204,9 @@ double beta_party(HDC dc, const launcher::yglobby::Data& d, double x0, double y)
         launcher::yglobby::join_text(w(room.code), toast);
       } else toast(w(room.error));
     }
+  } else if (!room.error.empty()) {   // still in the party: why this Start did not happen, or who is not ready
+    const auto error = std::make_pair(room.code, room.error);
+    if (g_party_error_shown != error) { g_party_error_shown = error; toast(w(room.error)); }
   } else g_party_error_shown = {};
   const auto lobby = party_lobby();
   if (!lobby.active) {
@@ -1316,6 +1327,7 @@ void beta_create_go() {
   // only invited players; the password is asked of anyone joining. The game room at Start gets the same rules.
   launcher::yglobby::set_room_settings_want(g_create.privacy, g_create.size, p8);
   launcher::room::open(std::string(), 0, g_create.privacy == 0, g_create.privacy, p8);
+  launcher::yglobby::bind_room_options(launcher::room::current().code);
   toast(g_create.privacy == 0 ? L"Room created and listed. Press Start when everyone is in."
                                : g_create.privacy == 1 ? L"Friends-only room created. Invite friends, then press Start."
                                                        : L"Private room created. Invite players, then press Start.");
@@ -1689,7 +1701,23 @@ constexpr int kPickEmojiBase = 1000, kPickRows = 5;
 int g_pick_scroll = 0;   // rows scrolled down
 RECT g_pick_emoji_area{};
 bool g_pick_pub = false;   // the picker was opened from the public chat's box (owner 12-08), else a direct message's
-std::string public_body8(const std::wstring& w) {
+// The names a chat line may @mention that have a space in them (the chat's senders and the players online), set each
+// time the chat is drawn. An @mention of one is kept as one word (a no-break space inside), so the whole name is the
+// pill and the click (12-21 owner screenshot: "@Toasted Bun" marked only "@Toasted"). g_spaced_names is near the top.
+std::wstring keep_mentions_whole(const std::wstring& w) {
+  if (w.find(L'@') == std::wstring::npos || g_spaced_names.empty()) return w;
+  std::wstring out = w;
+  for (size_t at = out.find(L'@'); at != std::wstring::npos; at = out.find(L'@', at + 1)) {
+    size_t best = 0;
+    for (const auto& n : g_spaced_names)
+      if (n.size() > best && at + 1 + n.size() <= out.size() && _wcsnicmp(out.c_str() + at + 1, n.c_str(), n.size()) == 0 &&
+          (at + 1 + n.size() == out.size() || !iswalnum(out[at + 1 + n.size()]))) best = n.size();
+    for (size_t k = at + 1; k < at + 1 + best; ++k) if (out[k] == L' ') out[k] = L'\u00A0';
+  }
+  return out;
+}
+std::string public_body8(const std::wstring& w_in) {
+  const std::wstring w = keep_mentions_whole(w_in);
   std::string s;
   const int n = WideCharToMultiByte(CP_UTF8, 0, w.c_str(), (int)w.size(), nullptr, 0, nullptr, nullptr);
   if (n > 0) { s.resize(n); WideCharToMultiByte(CP_UTF8, 0, w.c_str(), (int)w.size(), s.data(), n, nullptr, nullptr); }
@@ -1741,6 +1769,7 @@ std::vector<ChatMention> chat_mentions(const std::wstring& body, double x, doubl
     if (name.empty()) continue;
     float ww = 0, hh = 0;
     if (!ctext::measure(L"@" + name, px, 10000.0f, &ww, &hh)) ww = px * 0.55f * (float)(name.size() + 1);
+    for (auto& ch : name) if (ch == L'\u00A0') ch = L' ';   // a whole spaced name (keep_mentions_whole): the player's own name
     out.push_back({name, x + xy.first * k - 2, y + xy.second * k, ww * k + 4, px * 1.3 * k});
   }
   return out;

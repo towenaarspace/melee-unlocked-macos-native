@@ -6,6 +6,7 @@
 #include <cstdint>
 #include <functional>
 #include <map>
+#include <random>
 #include <set>
 #include <string>
 #include <vector>
@@ -29,6 +30,9 @@ struct PartyLine { std::string from, name, body; std::uint64_t at_ms = 0; bool s
 struct State {
   std::string code, me, host, name, arena, error;
   int variant = 0, revision = 0;
+  // Which Start the room is on (a random id the host makes, 0 none yet or a host before 1.1.4). A member's game opens
+  // once per id, so the host can press Start again after a game, also into the same room code.
+  int run = 0;
   bool connected = false, configured = false, started = false, launching = false, launch_due = false;
   std::map<std::string, Member> members;
   // Admission (host only): the room's rule, its password, who was invited, and the friend check the launcher supplies.
@@ -41,9 +45,9 @@ struct State {
   std::vector<PartyLine> chat;
   ::chat::wire::RateLimit party_sent{3,5000};
   std::map<std::string, ::chat::wire::RateLimit> party_received;
-#ifdef __APPLE__
   // Keep the last completed handoff distinct from a new Start in this party.
   std::string finished_arena;
+#ifdef __APPLE__
   std::set<std::string> game_members;
 #endif
   bool hosting() const { return connected && !me.empty() && me == host; }
@@ -82,7 +86,7 @@ struct State {
       members[to].ready = false;
 #endif
     send({{"kind", "mu-launcher-room"}, {"variant", variant}, {"name", name},
-          {"arena", arena}, {"started", started}}, to);
+          {"arena", arena}, {"started", started}, {"run", run}}, to);
   }
   void add_party_line(const std::string& sender, std::string body, std::uint64_t now, bool self) {
     if (chat.size() >= 80) chat.erase(chat.begin());
@@ -210,16 +214,17 @@ struct State {
     const int proposed = data.value("variant", -1);
     const std::string target = data.value("arena", std::string());
     if (proposed < 0 || proposed > 3 || !valid_code(target)) return false;
-#ifdef __APPLE__
-    if (target == finished_arena && data.value("started", false)) return false;
-#endif
-    // Start (owner 12-13: no more arena): the host's game opens a Friends room and its code replaces the placeholder
-    // once, with "started"; any other change of room after configuration is refused.
-    if (configured && (variant != proposed || (arena != target && !(data.value("started", false) && !started)))) return false;
+    // Start (owner 12-13: no more arena): the host's game opens a Friends room and its code replaces the placeholder,
+    // with "started", once per Start; any other change of room after configuration is refused. A host that names no
+    // Start (before 1.1.4) is told apart by its room, so the room of a game that has ended is not opened again.
+    const bool room_started = data.count("started") && data["started"].is_boolean() && data["started"].get<bool>();
+    const int proposed_run = data.count("run") && data["run"].is_number_integer() ? data["run"].get<int>() : 0;
+    const bool new_start = room_started && (proposed_run > 0 ? proposed_run != run : !started && target != finished_arena);
+    if (configured && (variant != proposed || (arena != target && !new_start))) return false;
     const bool first_configuration = !configured;
     configured = true;
     variant = proposed; name = data.value("name", std::string("Room")); arena = target;
-    if (data.value("started", false) && !started) { started = true; launch_due = true; }
+    if (new_start) { started = true; launch_due = true; if (proposed_run > 0) run = proposed_run; }
     return first_configuration;
   }
   bool start() {
@@ -227,17 +232,21 @@ struct State {
 #ifdef __APPLE__
     game_members.clear();
 #endif
+    std::random_device source;
+    const int last = run;
+    do run = static_cast<int>(source() & 0x3fffffff) + 1; while (run == last);
     launching = true; launch_due = true; error.clear(); return true;
   }
-#ifdef __APPLE__
+  // This player's game closed: the party is back in the launcher, and its host may press Start again.
   bool game_ended(const std::string& expected) {
     if (!connected || (!started && !launching) || !valid_code(expected) || expected != arena) return false;
+#ifdef __APPLE__
     if (!hosting()) send({{"kind", "mu-launcher-returned"}, {"arena", arena}}, host);
+#endif
     finished_arena = arena;
     launching = started = launch_due = false;
     return true;
   }
-#endif
   // Called after the host game has opened its Friends room (its code: friends_room). Guests then join it.
   void host_ready(const std::string& friends_room = {}) {
     if (!hosting() || !launching) return;

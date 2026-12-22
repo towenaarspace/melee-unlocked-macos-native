@@ -720,7 +720,10 @@ class ThreadedBackend final : public Backend {
         }
         shown_moment = base + t * SIM_PERIOD;
         if (current.sequence != rendered_sequence) tick_off = 0.0;   // a re-posed first present shows its own moment
-        if (pair_pending && current.sequence != rendered_sequence && !interpolate && t <= kArrivalPhase) {
+        // Not a rollback's frame (rollback continuation, subframe.h): shown as drawn it would pop to the corrected pose;
+        // re-posed, the picture continues and the correction glides.
+        const bool rollback_frame = current.discontinuous && !current.hard_cut && rollback_continue_enabled();
+        if (pair_pending && current.sequence != rendered_sequence && !interpolate && t <= kArrivalPhase && !rollback_frame) {
           arrival_exact = true; t = 0.0; shown_moment = base;
           // From the frame's moment to when it will be recorded, against the usual.
           const double ready = now + (submit_first_typical > 0.0 ? submit_first_typical : submit_typical) - base;

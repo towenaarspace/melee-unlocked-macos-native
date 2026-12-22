@@ -5763,12 +5763,35 @@ Match find_match(const Search& search_in, const std::function<bool()>& cancel_re
     // Old launcher holds advertised maxLocalPlayers=2 rather than the Friends v2
     // join ticket's 1. Some of their keyed copies are also pinned to the old profile.
     // Both the host and guest compute the same copy for the corrected admission profile.
-    const std::string keyed = friends_room_contract::admission_home(room_code, lobby_key);
+    std::string keyed = friends_room_contract::admission_home(room_code, lobby_key);
+    // 12-21 (TheOP: "no one can see my public lobby"): the keyed copy's code is the same every time, and YouGame keeps
+    // the visibility a room was first opened with: his public room was the keyed copy he had made private on 12-14,
+    // never listed. A public room has a keyed copy of its own (also the same every time, so a friend who types the
+    // host's code still finds it): the host holds it for a public Create room, and a friend goes there when the
+    // public list has it, else to the usual copy.
+    const std::string public_keyed = friends_room_contract::admission_home(room_code, lobby_key + ":public");
+    if (!keyed.empty() && !public_keyed.empty()) {
+      if (search.lobby_room.empty()) {
+        if (g_friends_lobby_visibility.load() == 1) keyed = public_keyed;
+      } else {
+        const json view = json::parse(lobby_view_json(), nullptr, false);
+        if (view.is_object() && view.count("rooms") && view["rooms"].is_array())
+          for (const auto& r : view["rooms"])
+            if (r.is_object()) {
+              std::string c = r.value("code", std::string());
+              for (char& ch : c) ch = (char)std::tolower((unsigned char)ch);
+              std::string want = public_keyed;
+              for (char& ch : want) ch = (char)std::tolower((unsigned char)ch);
+              if (c == want) { keyed = public_keyed; break; }
+            }
+      }
+    }
     if (!keyed.empty()) {
       const bool own = search.lobby_room.empty();
       const std::string first_error = error;
-      host::log("friends lobby: room %s is set up for another configuration (lobby_mismatch); %s %s", room_code.c_str(),
-                own ? "holding this player's room as" : "trying its keyed copy", keyed.c_str());
+      host::log("friends lobby: room %s is set up for another configuration (lobby_mismatch); %s %s%s", room_code.c_str(),
+                own ? "holding this player's room as" : "trying its keyed copy", keyed.c_str(),
+                keyed == public_keyed ? " (the public copy)" : "");
       try {
         json again;
         if (own) {

@@ -563,6 +563,54 @@ void SubFrameSolver::set_frames(const Frame* prev, const Frame* cur) {
       if (!best || v.draws > best->draws) best = &v;
     if (best) { camera_previous_ = best->previous; camera_current_ = best->current; }
   }
+  // Rollback continuation (subframe.h): the camera step of each real tick, and on a rollback's frame a camera one such
+  // step before this frame's, so the unpaired draws move as on any other tick.
+  rollback_continue_ = false;
+  rollback_camera_prev_.reset();
+  const bool continue_on = rollback_continue_enabled();
+  if (!cur->discontinuous) {
+    has_last_camera_step_ = false;
+    if (camera_previous_ && camera_current_ && camera_previous_->has_view && camera_current_->has_view &&
+        !camera_previous_->quake && !camera_current_->quake) {
+      Affine pv{}, cv{}, ip{};
+      std::memcpy(pv.m, camera_previous_->view.data(), sizeof pv.m);
+      std::memcpy(cv.m, camera_current_->view.data(), sizeof cv.m);
+      if (invert(pv, ip)) { const Affine step = mul(cv, ip); std::memcpy(last_camera_step_, step.m, sizeof step.m); has_last_camera_step_ = true; }
+    }
+  } else if (cur->hard_cut || !continue_on || menu_mode_) {
+    has_last_camera_step_ = false;
+  } else {
+    rollback_continue_ = true;
+    // No draw paired, so no camera was voted: this frame's own, the view most of its draws carry.
+    const AuthoredPose* view = nullptr;
+    {
+      std::vector<std::pair<const AuthoredPose*, int>> votes;
+      for (const DrawCall& d : cur->draws) {
+        const AuthoredPose* a = d.authored_pose.get();
+        if (!a || !a->has_view || a->model_shift || d.xf_regs[0x26] != 0) continue;
+        bool counted = false;
+        for (auto& v : votes) if (v.first->view == a->view) { ++v.second; counted = true; break; }
+        if (!counted) votes.push_back({a, 1});
+      }
+      int most = 0;
+      for (const auto& v : votes) if (v.second > most) { most = v.second; view = v.first; }
+    }
+    camera_current_ = view;
+    camera_previous_ = nullptr;
+    if (view && has_last_camera_step_ && !view->quake) {
+      Affine cv{}, step{}, inv_step{};
+      std::memcpy(cv.m, view->view.data(), sizeof cv.m);
+      std::memcpy(step.m, last_camera_step_, sizeof step.m);
+      if (invert(step, inv_step)) {
+        const Affine pv = mul(inv_step, cv);   // step = cur * inverse(prev), so prev = inverse(step) * cur
+        auto prev = std::make_shared<AuthoredPose>();
+        prev->has_view = true;
+        std::memcpy(prev->view.data(), pv.m, sizeof pv.m);
+        rollback_camera_prev_ = prev;
+        camera_previous_ = prev.get();
+      }
+    }
+  }
   // Reserve a disjoint range of the blend buffer for every draw whose geometry is animated, so the
   // parallel solver chunks can fill them without sharing anything.
   size_t blended_vertices = 0;
@@ -869,18 +917,141 @@ void add_glide(float* pos, uint64_t rows, const float o[3], float w) {
 }
 }  // namespace
 
+bool rollback_continue_enabled() {
+  static const bool on = [] { const char* v = std::getenv("MELEE_ROLLBACK_CONTINUE"); return !(v && *v == '0'); }();
+  return on;
+}
+
+// Rollback continuation (subframe.h), once per tick: each draw's position rows, the fighter group it moves with, and each
+// group's motion over the last real tick (the game's own pose of its draws in the two ticks before, found by identity).
+void SubFrameSolver::rollback_prepare() const {
+  if (rb_sequence_ == cur_->sequence) return;
+  rb_sequence_ = cur_->sequence;
+  const size_t n = cur_->draws.size();
+  rb_slots_.assign(n, 0);
+  rb_group_.assign(n, -1);
+  for (auto& v : rb_vec_) v[0] = v[1] = v[2] = 0;
+  for (bool& ok : rb_ok_) ok = false;
+  for (size_t i = 0; i < n; ++i) {
+    const DrawCall& d = cur_->draws[i];
+    if (d.xf_regs[0x26] != 0) continue;   // the HUD is in screen space
+    uint64_t slots = 0;
+    if (d.components & VB_HAS_POSMTXIDX) {
+      for (uint32_t v = 0; v < d.vertex_count; ++v) {
+        const uint32_t idx = cur_->vertices[d.first_vertex + v].posmtx;
+        if (idx < 64) slots |= 1ull << idx;
+      }
+    } else {
+      slots |= 1ull << (d.matrix_index_a & 63);
+    }
+    for (uint64_t r = slots; r;) { unsigned long bit = 0; _BitScanForward64(&bit, r); r &= r - 1; if (bit + 3 > 64) slots &= ~(1ull << bit); }
+    rb_slots_[i] = slots;
+    if (d.owner_player < 6) rb_group_[i] = (int8_t)d.owner_player;
+  }
+  auto first_row = [&](size_t i, float xyz[3]) {
+    const uint64_t s = rb_slots_[i];
+    if (!s) return false;
+    unsigned long bit = 0; _BitScanForward64(&bit, s);
+    for (int c = 0; c < 3; ++c) xyz[c] = cur_->draws[i].posMatrices[(size_t)bit * 4 + (size_t)c * 4 + 3];
+    return true;
+  };
+  // A shield, a reflector or a held item moves with the fighter it is at (they carry no player of their own).
+  {
+    std::array<std::array<std::vector<float>, 3>, 6> at;
+    for (size_t i = 0; i < n; ++i) { float p[3]; if (rb_group_[i] >= 0 && first_row(i, p)) for (int c = 0; c < 3; ++c) at[(size_t)rb_group_[i]][c].push_back(p[c]); }
+    float centre[6][3]; bool have[6] = {};
+    for (int g = 0; g < 6; ++g) {
+      if (at[g][0].empty()) continue;
+      for (int c = 0; c < 3; ++c) { auto& v = at[g][c]; std::nth_element(v.begin(), v.begin() + v.size() / 2, v.end()); centre[g][c] = v[v.size() / 2]; }
+      have[g] = true;
+    }
+    for (size_t i = 0; i < n; ++i) {
+      const uint8_t o = cur_->draws[i].owner_player;
+      if (rb_group_[i] >= 0 || (o != kModelEffectOwner && o != kGameplayOwner)) continue;
+      float p[3]; if (!first_row(i, p)) continue;
+      int best = -1; float best_d = 20.0f * 20.0f;
+      for (int g = 0; g < 6; ++g) {
+        if (!have[g]) continue;
+        const float dx = p[0] - centre[g][0], dy = p[1] - centre[g][1], dz = p[2] - centre[g][2], d2 = dx * dx + dy * dy + dz * dz;
+        if (d2 < best_d) { best_d = d2; best = g; }
+      }
+      rb_group_[i] = (int8_t)best;
+    }
+  }
+  // Each group's motion: the median of its rows' steps between the two ticks shown before this one.
+  if (shown_.empty() || before_.empty() || shown_sequence_ + 1 != cur_->sequence || before_sequence_ + 2 != cur_->sequence ||
+      shown_game_.size() < shown_xyz_.size()) return;
+  auto by_id = [](const ShownDraw& a, const ShownDraw& b) { return a.identity < b.identity; };
+  std::sort(shown_.begin(), shown_.end(), by_id);
+  std::sort(before_.begin(), before_.end(), by_id);
+  auto unique_find = [](const std::vector<ShownDraw>& v, uint64_t id) -> const ShownDraw* {
+    auto it = std::lower_bound(v.begin(), v.end(), id, [](const ShownDraw& a, uint64_t x) { return a.identity < x; });
+    if (it == v.end() || it->identity != id || (it + 1 != v.end() && (it + 1)->identity == id) || (it != v.begin() && (it - 1)->identity == id)) return nullptr;
+    return &*it;
+  };
+  std::array<std::array<std::vector<float>, 3>, 6> steps;
+  for (size_t i = 0; i < n; ++i) {
+    const int g = rb_group_[i];
+    if (g < 0) continue;
+    const ShownDraw* a = unique_find(shown_, cur_->draws[i].identity);
+    const ShownDraw* b = unique_find(before_, cur_->draws[i].identity);
+    if (!a || !b || a->rows != b->rows) continue;
+    const float* ga = &shown_game_[a->offset];
+    const float* gb = &before_game_[b->offset];
+    for (uint64_t r = a->rows; r; ) {
+      unsigned long bit = 0; _BitScanForward64(&bit, r); r &= r - 1;
+      float s[3]; bool fits = true;
+      for (int c = 0; c < 3; ++c, ++ga, ++gb) { s[c] = *ga - *gb; if (!std::isfinite(s[c]) || std::abs(s[c]) > kGlideMax) fits = false; }
+      if (fits) for (int c = 0; c < 3; ++c) steps[(size_t)g][c].push_back(s[c]);
+    }
+  }
+  for (int g = 0; g < 6; ++g) {
+    if (steps[g][0].size() < 2) continue;
+    for (int c = 0; c < 3; ++c) { auto& v = steps[g][c]; std::nth_element(v.begin(), v.begin() + v.size() / 2, v.end()); rb_vec_[g][c] = v[v.size() / 2]; }
+    rb_ok_[g] = true;
+  }
+}
+
+void SubFrameSolver::rollback_trace(const char* path, double t, const std::vector<DrawMatrices>& out, bool rollback) const {
+  static FILE* f = std::fopen(path, "w");
+  if (!f || !cur_ || !frame_in_match(*cur_)) return;
+  std::array<std::array<std::vector<float>, 3>, 7> at;   // groups 0..5 by owner, 6 the stage (no owner)
+  for (size_t i = 0; i < cur_->draws.size() && i < out.size(); ++i) {
+    const DrawCall& d = cur_->draws[i];
+    if (d.xf_regs[0x26] != 0) continue;
+    const int g = d.owner_player < 6 ? d.owner_player : d.owner_player == 0xFF ? 6 : -1;
+    if (g < 0) continue;
+    const int row = (int)(d.matrix_index_a & 63);
+    if (row + 3 > 64) continue;
+    for (int c = 0; c < 3; ++c) at[(size_t)g][c].push_back(out[i].pos[(size_t)row * 4 + (size_t)c * 4 + 3]);
+  }
+  std::fprintf(f, "%llu %.4f %d", (unsigned long long)cur_->sequence, t, rollback ? 1 + (rollback_camera_prev_ ? 2 : 0) + (has_last_camera_step_ ? 4 : 0) + (camera_current_ ? 8 : 0) : 0);
+  for (int g : {0, 1, 6}) {
+    float m[3] = {0, 0, 0};
+    for (int c = 0; c < 3; ++c) { auto& v = at[(size_t)g][c]; if (v.empty()) continue; std::nth_element(v.begin(), v.begin() + v.size() / 2, v.end()); m[c] = v[v.size() / 2]; }
+    std::fprintf(f, " %.4f %.4f %.4f", m[0], m[1], m[2]);
+  }
+  std::fprintf(f, "\n");
+  if ((cur_->sequence & 63) == 0) std::fflush(f);
+}
+
 void SubFrameSolver::predict_glide(double t, std::vector<DrawMatrices>& out) const {
   const size_t n = cur_->draws.size();
   if (glide_sequence_ != cur_->sequence) {
     glide_sequence_ = cur_->sequence;
     glide_t0_ = t;
+    // A rollback's tick (rollback continuation): a fighter group glides the whole jump from where it was shown to where
+    // the corrected frame has it, over the rest of the tick, instead of popping by the correction; anything else, and a
+    // jump past the glide's limit (a teleport, a respawn), as before.
+    const bool correcting = rollback_continue_ && rb_group_.size() == n;
+    glide_span_ = correcting ? std::max(0.25, 1.0 - t) : kGlideTicks;
     glide_vec_.assign(n * 3, 0.0f);
     glide_has_.assign(n, 0);
     if (shown_sequence_ + 1 == cur_->sequence && !shown_.empty() && shown_game_.size() == shown_xyz_.size()) {
       std::sort(shown_.begin(), shown_.end(), [](const ShownDraw& a, const ShownDraw& b) { return a.identity < b.identity; });
       std::vector<std::pair<uint64_t, uint32_t>> ids;
       ids.reserve(n);
-      for (size_t i = 0; i < n; ++i) if (glide_rows(i)) ids.emplace_back(cur_->draws[i].identity, (uint32_t)i);
+      for (size_t i = 0; i < n; ++i) if (shown_rows(i)) ids.emplace_back(cur_->draws[i].identity, (uint32_t)i);
       std::sort(ids.begin(), ids.end());
       GlideGroups groups;
       std::vector<uint8_t> matched(n, 0);
@@ -890,16 +1061,21 @@ void SubFrameSolver::predict_glide(double t, std::vector<DrawMatrices>& out) con
         const uint64_t id = ids[k].first; const size_t i = ids[k].second;
         auto it = std::lower_bound(shown_.begin(), shown_.end(), id, [](const ShownDraw& a, uint64_t v) { return a.identity < v; });
         if (it == shown_.end() || it->identity != id || (it + 1 != shown_.end() && (it + 1)->identity == id)) continue;
-        const uint64_t rows = glide_rows(i);
+        const uint64_t rows = shown_rows(i);
         if (it->rows != rows) continue;
         matched[i] = 1;
         const float* shown = &shown_xyz_[it->offset];
         const float* game = &shown_game_[it->offset];
-        const uint32_t key = GlideGroups::key(cur_->draws[i], i);
+        const bool whole = correcting && rb_group_[i] >= 0;
+        const uint32_t key = whole ? (uint32_t)rb_group_[i] : GlideGroups::key(cur_->draws[i], i);
         for (uint64_t r = rows; r; ) {
           unsigned long bit = 0; _BitScanForward64(&bit, r); r &= r - 1;
           float g[3];
-          for (int c = 0; c < 3; ++c, ++shown, ++game) g[c] = row_glide(*shown, *game, out[i].pos[(size_t)bit * 4 + (size_t)c * 4 + 3]);
+          for (int c = 0; c < 3; ++c, ++shown, ++game) {
+            const float now = out[i].pos[(size_t)bit * 4 + (size_t)c * 4 + 3];
+            const float jump = *shown - now;
+            g[c] = whole ? (std::isfinite(jump) && std::abs(jump) >= kGlideMin ? jump : 0.0f) : row_glide(*shown, *game, now);
+          }
           groups.add(key, g);
         }
       }
@@ -907,9 +1083,10 @@ void SubFrameSolver::predict_glide(double t, std::vector<DrawMatrices>& out) con
       bool any = false;
       for (size_t i = 0; i < n; ++i) {
         // A fighter's draws all move with it, matched last tick or not; anything else only when matched.
-        if (!glide_rows(i) || (cur_->draws[i].owner_player >= 6 && !matched[i])) continue;
+        const bool whole = correcting && rb_group_[i] >= 0;
+        if (!shown_rows(i) || (cur_->draws[i].owner_player >= 6 && !whole && !matched[i])) continue;
         float o[3];
-        if (!groups.offset(GlideGroups::key(cur_->draws[i], i), o)) continue;
+        if (!groups.offset(whole ? (uint32_t)rb_group_[i] : GlideGroups::key(cur_->draws[i], i), o)) continue;
         std::memcpy(&glide_vec_[i * 3], o, sizeof o);
         glide_has_[i] = 1; any = true;
         ++g.draws;
@@ -918,10 +1095,10 @@ void SubFrameSolver::predict_glide(double t, std::vector<DrawMatrices>& out) con
       if (any) ++g.ticks;
     }
   }
-  const float w = (float)std::clamp(1.0 - (t - glide_t0_) / kGlideTicks, 0.0, 1.0);
+  const float w = (float)std::clamp(1.0 - (t - glide_t0_) / glide_span_, 0.0, 1.0);
   pending_shown_.clear(); pending_xyz_.clear(); pending_game_.clear();
   for (size_t i = 0; i < n; ++i) {
-    const uint64_t rows = glide_rows(i);
+    const uint64_t rows = shown_rows(i);
     if (!rows) continue;
     if (w > 0 && glide_has_.size() == n && glide_has_[i]) add_glide(out[i].pos, rows, &glide_vec_[i * 3], w);
     pending_shown_.push_back({cur_->draws[i].identity, rows, (uint32_t)pending_xyz_.size()});
@@ -939,6 +1116,11 @@ void SubFrameSolver::predict_glide(double t, std::vector<DrawMatrices>& out) con
 
 void SubFrameSolver::present_shown() const {
   if (!pending_sequence_) return;
+  // A new tick on screen: what was shown becomes the tick before (rollback continuation's motion, subframe.h).
+  if (pending_sequence_ != shown_sequence_) {
+    if (shown_sequence_ && pending_sequence_ == shown_sequence_ + 1) { before_.swap(shown_); before_game_.swap(shown_game_); before_sequence_ = shown_sequence_; }
+    else { before_.clear(); before_game_.clear(); before_sequence_ = 0; }
+  }
   shown_.swap(pending_shown_); shown_xyz_.swap(pending_xyz_); shown_game_.swap(pending_game_);
   shown_sequence_ = pending_sequence_;
   pending_shown_.clear(); pending_xyz_.clear(); pending_game_.clear(); pending_sequence_ = 0;
@@ -1008,6 +1190,7 @@ bool SubFrameSolver::arrival_glide(const Frame& f, std::vector<DrawMatrices>& ou
   // Keyed by draw index: the pairing that follows keeps this frame's draws in this order.
   glide_sequence_ = f.sequence;
   glide_t0_ = 0.0;
+  glide_span_ = kGlideTicks;
   glide_vec_.swap(vec);
   glide_has_.swap(has);
   return true;
@@ -1054,6 +1237,9 @@ bool SubFrameSolver::build(double t, bool interpolate, std::vector<DrawMatrices>
     const uint32_t diag = subframe_diag();
     const bool sample_rigid = kSampleRigidObjects && !(diag & 1);
     const size_t n = cur_->draws.size();
+    // Rollback continuation (subframe.h): Predict ahead only; Interpolate holds at the previous pose as before.
+    const bool continuing = rollback_continue_ && !interpolate && !menu_mode_;
+    if (continuing) rollback_prepare();
     set_authored_interpolate(interpolate);
     SolverPool& pool = solver_pool();
     const int chunks = n >= 128 ? pool.chunks() : 1;
@@ -1081,7 +1267,7 @@ bool SubFrameSolver::build(double t, bool interpolate, std::vector<DrawMatrices>
     float stage_carry[12], stage_carry_inv[12];
     bool stage_carry_has_inverse = false, have_stage_carry = false;
     // Not across a rollback: the previous camera is the mispredicted one (see rollback_continuity).
-    if (camera_previous_ && camera_current_ && (!cur_->discontinuous || rollback_continuity()))
+    if (camera_previous_ && camera_current_ && (!cur_->discontinuous || rollback_continuity() || continuing))
       have_stage_carry = camera_sub_frame_carry(*camera_previous_, *camera_current_, t, stage_carry, stage_carry_inv, stage_carry_has_inverse);
     Affine camera_step{};
     bool have_camera_step = false;
@@ -1189,7 +1375,10 @@ bool SubFrameSolver::build(double t, bool interpolate, std::vector<DrawMatrices>
           // previous, mispredicted frame, and carrying stage geometry by a fraction of it is exactly
           // the cross-timeline blend mark_discontinuity exists to avoid. Held at its exact pose
           // instead, as every draw was before fighters were exempted above.
-          if (!cur_->discontinuous && camera_previous_ && camera_current_ && d.xf_regs[0x26] == 0 && own_camera_matches && scene_projection) {
+          // A rollback's frame (rollback continuation): the camera is one real step before this one, so the carry is the
+          // last real tick's own camera motion, not the mispredicted frame's. A fighter group moves by its own motion below.
+          const bool fighter_moves = continuing && i < rb_group_.size() && rb_group_[i] >= 0 && rb_ok_[rb_group_[i]];
+          if ((!cur_->discontinuous || continuing) && !fighter_moves && camera_previous_ && camera_current_ && d.xf_regs[0x26] == 0 && own_camera_matches && scene_projection) {
             uint64_t slots = 0;
             if (d.components & VB_HAS_POSMTXIDX) {
               for (uint32_t v = 0; v < d.vertex_count; ++v) {
@@ -1757,10 +1946,25 @@ bool SubFrameSolver::build(double t, bool interpolate, std::vector<DrawMatrices>
     }
     last_posed_ = routes_;
     last_build_phase_ = t;
+    // Rollback continuation: each fighter group, held at this frame's pose above, moves on by the phase's share of its
+    // motion over the last real tick, as one piece (one offset for every draw of it, as the glide moves it).
+    if (continuing) {
+      for (size_t i = 0; i < n && i < rb_group_.size(); ++i) {
+        const int g = rb_group_[i];
+        if (g < 0 || !rb_ok_[g]) continue;
+        for (uint64_t r = rb_slots_[i]; r; ) {
+          unsigned long bit = 0; _BitScanForward64(&bit, r); r &= r - 1;
+          for (int c = 0; c < 3; ++c) out[i].pos[(size_t)bit * 4 + (size_t)c * 4 + 3] += (float)t * rb_vec_[g][c];
+        }
+        routes_[i] = 10;
+      }
+    }
     // Predict only: glide a reversed or stopped draw back from where the last presented frame put
     // it (MELEE_SUBFRAME_DIAG bit 256 turns this off for an A/B comparison).
     if (!interpolate && !menus && !(diag & 256)) predict_glide(t, out);
-    else { shown_.clear(); shown_xyz_.clear(); shown_game_.clear(); pending_shown_.clear(); pending_xyz_.clear(); pending_game_.clear(); shown_sequence_ = pending_sequence_ = 0; glide_sequence_ = 0; }
+    else { shown_.clear(); shown_xyz_.clear(); shown_game_.clear(); pending_shown_.clear(); pending_xyz_.clear(); pending_game_.clear(); shown_sequence_ = pending_sequence_ = 0; glide_sequence_ = 0; before_.clear(); before_game_.clear(); before_sequence_ = 0; }
+    // MELEE_SUBFRAME_TRACE (tests): the frame as it goes out, glide included.
+    if (const char* path = std::getenv("MELEE_SUBFRAME_TRACE"); path && *path && !menus) rollback_trace(path, t, out, continuing);
     if (dump_sequence() && cur_->sequence == dump_sequence() && pair_reason_.size() == n) {
       if (FILE* f = std::fopen("subframe_dump.txt", "a")) {
         std::fprintf(f, "# sequence %llu phase %.3f interpolate %d camera_holds %d stage_carry %d: i identity gen verts posmtxidx reason route dist(out,prev) dist(out,cur) dist(prev,cur) tex0\n", (unsigned long long)cur_->sequence, t, (int)interpolate, (int)camera_holds, (int)have_stage_carry);

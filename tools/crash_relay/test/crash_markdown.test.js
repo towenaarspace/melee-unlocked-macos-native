@@ -281,7 +281,7 @@ test("personal metadata headers cannot leak through payload JSON or either attac
     const outgoing = Buffer.from(await sent.get("files[0]").arrayBuffer()).toString("utf8");
     assert.doesNotMatch(payload + markdown + outgoing, /AlicePrivate|BobPrivate|ALICE#123|192\.0\.2\.42|C:\\|\/home\/|BINARY_SECRET/);
     assert.match(payload, /unknown/); assert.match(markdown, /FATAL: missing itPublicData for \[user\]\n/);
-    assert.equal(JSON.parse(payload).content.split("\n")[1], "FATAL: missing itPublicData source.c:94 connect [code] [ip]");
+    assert.equal(JSON.parse(payload).content.split("\n")[1], "`FATAL: missing itPublicData source.c:94 connect [code] [ip]`");
   } finally { globalThis.fetch = originalFetch; }
 });
 
@@ -451,4 +451,29 @@ test("Mac error output keeps diagnostic lines and removes private values", () =>
   const report = sanitizedReport(bytes, "1.0.98", "Source Port", "", "", "logs");
   assert.match(report.markdown, /renderer stopped/);
   assert.doesNotMatch(report.markdown, /PRIVATE_VALUE/);
+});
+
+test("the post and the file lead with a summary: player's words, PC, what they were doing, problem lines", async () => {
+  const { sanitizedReport, discordContent } = await import("../src/crash_markdown.js");
+  const log = ["Melee Unlocked 1.1.0, melee_source.exe",
+    "memory: 31.9 GB installed, 14.1 GB free",
+    "cpu (at start): AMD Ryzen 9 3950X 16-Core Processor            , rated 3500 MHz",
+    "d3d12: using NVIDIA GeForce RTX 3080",
+    "settings: D3D12, frame cap 60, sub-frame off (+967 ms)",
+    ...Array.from({ length: 50 }, (_, i) => "pacing: frame " + i),
+    "scene: major 08 minor 02 (frame 67509)",
+    "online: peer timed out after 4000 ms",
+    "netplay summary: mode unranked frames 12125 secs 202.083 ping p50 20 p95 25 max 46 rollbacks 2 max-rollback 2 stalls 33 held-up 0 fell-behind 1 desyncs 0 result no-contest",
+    "render loop: 60 fps"].join("\n");
+  const r = sanitizedReport(zip([["melee_port.log", log]]), "1.1.0", "Source Port", "", "audio cut out", "logs", true, "1.1.3");
+  const post = discordContent(r.summary, ["trace"]);
+  assert.ok(post.length <= 2000);
+  assert.match(post, /Logs\*\* \(not a crash\) · 1\.1\.0 · Source Port · Beta lobby · trace/);
+  assert.match(post, /> audio cut out/);
+  assert.match(post, /AMD Ryzen 9 3950X 16-Core Processor · NVIDIA GeForce RTX 3080 \(D3D12\) · 32 GB/);
+  assert.match(post, /Doing:\*\* online; last online game: unranked match, 202 s, ping 20 ms, 2 rollbacks, result no-contest/);
+  assert.match(post, /the current release is 1\.1\.3/);
+  assert.match(post, /online: peer timed out after 4000 ms/);
+  assert.doesNotMatch(post, /pacing: frame/);
+  assert.ok(r.markdown.indexOf("## Summary") < r.markdown.indexOf("## Build"));
 });

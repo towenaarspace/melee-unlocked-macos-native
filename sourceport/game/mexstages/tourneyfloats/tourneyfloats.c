@@ -71,8 +71,12 @@ static HSD_GObj* tf_create(int map)
             for (i = 0; i < 4 && stage_info.x694[i] != cobj; i++) {}
             if (i == 4) {
                 for (i = 0; i < 4 && stage_info.x694[i] != NULL; i++) {}
-                HSD_ASSERT(2381, i != 4);
-                stage_info.x694[i] = cobj;
+                /* Melee keeps four stage cameras. The base and the background hold two for the whole match; a
+                 * swap can bring the old float, the new one and the warning sign together, a fifth (1.1.1
+                 * crash report 12-20, assert 2381 after 8000 frames). Then this camera is left off the list:
+                 * the stage's other parts may draw once more through it for the swap, instead of the game
+                 * stopping. */
+                if (i != 4) stage_info.x694[i] = cobj;
             }
         }
         GObj_SetupGXLink(gobj, grDisplay_801C5DB0, 3, 0);

@@ -137,6 +137,7 @@ bool pick_main(HWND owner, POINT screen);   // the character menu; true when the
 // (0 loading, 1 answering, 2 not opened to the launcher yet, 3 not reachable), and its actions.
 Data current();
 std::string hosted_friends_room();
+void game_room_gone();   // this PC's game closed: its room file goes too
 bool room_settings_public();
 // Reactions on a public chat line (owner 12-13, as Discord): each emoji, who reacted, and whether you did; a toggle adds or
 // takes off yours (shown at once, everyone's at the next refresh).
@@ -159,6 +160,8 @@ void join(const std::wstring& code, int players = 0, void (*feedback)(const std:
 void set_watch(std::function<std::wstring(const std::string&)> fn);
 std::wstring watch(const std::wstring& code);
 void create_room(bool is_public);
+void bind_room_options(const std::string& code);   // the party just opened by Create room: the dialog's choices are its own
+void start_party_room(const std::string& code);    // the host's Start: its game opens the party's room with them
 // The Create room dialog's rules for the next create (teams 0/1, stocks 1-99, items 0-4 or 0xFF off); taken once.
 void set_room_rules_want(int teams, int stocks, int items);
 std::string take_room_rules_want();   // "teams,stocks,items", or empty

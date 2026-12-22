@@ -129,7 +129,9 @@ core::yglobby::Player player(const yg::Player& p) {
 }
 // The party room (launcher_room.cpp), as Windows launcher.cpp starts it: what it needs before the game opens.
 std::string room_available(int variant) {
+#ifdef __APPLE__
   if (playing()) return "Close your current game before joining this room.";
+#endif
   if (g_iso.empty()) return "Choose your Melee USA 1.02 disc first.";
   if ((variant == 1 || variant == 2) && room_disc(variant).empty())
     return std::string("Install ") + launcher::room::variant_name(variant) + " on the Mods page first.";
@@ -140,7 +142,30 @@ struct RoomLaunch { int variant = 0; std::string code, ready; bool host = false;
 std::mutex g_room_mutex;
 std::vector<RoomLaunch> g_room_launches;
 void room_launch_now(int variant, const std::string& code, bool host, const std::string& ready) {
-  if (const std::string error = room_available(variant); !error.empty()) { say(std::wstring(error.begin(), error.end())); return; }
+  if (const std::string error = room_available(variant); !error.empty()) {
+    say(std::wstring(error.begin(), error.end()));
+    launcher::room::game_ended();
+    return;
+  }
+#ifndef __APPLE__
+  // As Windows (WM_APP_ROOM_LAUNCH): the host's game opens a Friends room with the Create room dialog's rules, and its
+  // code opens every member's game into it. This still started the older arena, whose room a Start never learned of:
+  // the party was dropped after 90 seconds, and a Windows host's room did not open here.
+  if (variant == 0) {
+    if (host) { yg::start_party_room(launcher::room::current().code); return; }
+    if (!launcher::room::valid_code(code)) { launcher::room::game_ended(); return; }
+    const std::string pass_hex = hex(yg::party_pass(launcher::room::current().code));
+    if (playing()) {
+      status(hand_friends_room_to_game(true, code, 6, false, pass_hex) ? "Room request sent to the running game."
+                                                                       : "The room request could not be sent to the running game.");
+      return;
+    }
+    std::vector<std::string> join = {"--join-friends-room", code, "6"};
+    if (!pass_hex.empty()) join.insert(join.end(), {"--room-pass", pass_hex});
+    play(join);
+    return;
+  }
+#endif
   std::vector<std::string> args = {"--no-mod-autodetect", "--launcher-arena", code, host ? "host" : "guest",
                                    ready.empty() ? "-" : ready, "--room-melee103", variant == 3 ? "on" : "off"};
   if (const std::string disc = room_disc(variant); !disc.empty()) args.insert(args.end(), {"--mod-iso", disc});
@@ -221,14 +246,27 @@ std::string lobby_view_json() {
               {"party_size", lobby.active && lobby.capacity > 0 ? lobby.capacity : 6}}.dump();   // as Your party shows it ("1/6" alone)
 }
 
+void party_game_closed() {
+  yg::game_room_gone();   // before the party may Start again: never the closed game's room
+  launcher::room::game_ended();
+}
 void yglobby_tick() {
+#ifndef __APPLE__
+  // Beside lobby-now.json, the room this PC's game is in. The folder can be chosen after start-up.
+  if (static std::string dir; dir != g_dir) { dir = g_dir; yg::set_board_file(wide(g_dir + "/User/lobby-board.txt")); }
+#endif
   std::vector<RoomLaunch> due;
   { std::lock_guard<std::mutex> lock(g_room_mutex); due.swap(g_room_launches); }
   for (const auto& l : due) room_launch_now(l.variant, l.code, l.host, l.ready);
 }
 
 void yglobby_init() {
+#ifdef __APPLE__
   launcher::room::init({room_available, room_launch, [] { core::wake(); }, MELEE_PORT_VERSION, g_dir});
+#else
+  launcher::room::init({room_available, room_launch, [] { core::wake(); }, MELEE_PORT_VERSION, g_dir,
+                        [] { return yg::hosted_friends_room(); }, {}});
+#endif
   yg::Callbacks cb;
   cb.play = lobby_play;
   cb.changed = [] { core::wake(); };
@@ -565,7 +603,7 @@ void join_party_code(const std::string& code, const std::string& from) {
   // separate arena, so keep the party password out of the game arguments.
   launcher::room::open(code, 0, false, launcher::room::kPublic, pass);
 #else
-  launcher::room::open(code, 0, false);
+  launcher::room::open(code, 0, false, launcher::room::kPublic, pass);   // its password, or the host refuses
 #endif
   in::say(in::wide("Joining " + bare_name(from) + "'s party."));
 }

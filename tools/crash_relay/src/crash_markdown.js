@@ -169,7 +169,7 @@ export function logGameVersion(logText) {
   return m ? m[1] : "";
 }
 
-export function sanitizedReport(input, version = "", engine = "", where = "", note = "", kind = "crash", beta = false) {
+export function sanitizedReport(input, version = "", engine = "", where = "", note = "", kind = "crash", beta = false, latest = "") {
   const extracted = storedTextFiles(input), texts = new Map();
   if (!extracted.size) reject("No supported diagnostic text was collected.");
   // A user folder name seen in any file or in the header line is removed from all of them.
@@ -188,7 +188,9 @@ export function sanitizedReport(input, version = "", engine = "", where = "", no
   const picture = extracted.get(PICTURE_NAME) || null;
   const rawTrace = extracted.get(TRACE_NAME);
   const trace = rawTrace ? sanitizedText(rawTrace, TRACE_BYTES, TRACE_NAME, names) : null;
+  const summary = reportSummary(texts, { kind, where: safeWhere, note: safeNote, label, engine: buildEngine, beta: !!beta, latest });
   let out = (kind === "logs" ? "# Melee Unlocked logs from a player\n\n" : "# Melee Unlocked crash report\n\n")
+    + summaryMarkdown(summary)
     + "## Build\n\n"
     + block("Version: " + label + "\nEngine: " + buildEngine
       + (beta ? "\nLobby: Beta (new lobby system)" : "")
@@ -200,9 +202,117 @@ export function sanitizedReport(input, version = "", engine = "", where = "", no
   // Per-file UTF-8 caps total 1408 KiB, leaving room for fixed headers and fences.
   if (encoder.encode(out).length > MAX_MARKDOWN_BYTES) throw new Error("Readable report exceeded its text limit");
   return { zip: makeStoredZip(texts), markdown: out, version: buildVersion, engine: buildEngine, where: safeWhere, beta: !!beta,
-           note: safeNote, trace, picture, label };
+           note: safeNote, trace, picture, label, summary };
 }
 
 export function crashMarkdown(input, version = "", engine = "", where = "") {
   return sanitizedReport(input, version, engine, where).markdown;
+}
+
+// ---------------------------------------------------------------------------------------------- summary
+// Owner 12-21 ("make it 10x better, it sucks now"): a post said only "Build / Version" and "(442 KB left)", so
+// every report had to be opened to learn anything. The summary is read from the already-scrubbed text only
+// (never the raw upload) and leads both the Discord message and the Markdown file, whose preview shows its top.
+// Lines that repeat every few seconds and say nothing about what went wrong.
+const NOISE = new RegExp("^(?:pacing|render loop|gpu|render cost|display|reflex|vram|netplay summary|slippi: (?:served|exi)|audio: shared format"
+  + "|\\[Privacy|\\[\\d+ lines omitted|\\[frame \\d+\\]|gecko: .* cannot run here|streamline:|authored:|renderer: \\d+ simulation"
+  + "|pair rejection:|phase flips:|endpoint check:|memory: game|\\[game\\] css-state|mouse \\(beta\\)|d3d1[12]: pipelines|window: |textures: \\d+ of \\d+|slippi: search failed: Matchmaking shut down"
+  + "|\\d{4}-\\d\\d-\\d\\d [\\d:]+ slippi: search failed: Matchmaking shut down)", "i");
+const TROUBLE = /\b(?:fatal|crash(?:ed)?|panic|assert(?:ion)?|exception|error|failed|fail|could not|cannot|timed? ?out|desync|disconnect(?:ed)?|lost|stuck|hang|not respond|took [5-9]\d\d(?:\.\d+)? ms|took \d{4,}(?:\.\d+)? ms)/i;
+// Only the scene numbers that are certain (Melee's major scenes, and the one Slippi online uses).
+const SCENES = { 0x00: "on the title screen", 0x01: "in the menus", 0x02: "in VS Mode", 0x08: "online", 0x1C: "in Training Mode" };
+
+function lines(text) { return String(text || "").split(/\r?\n/).filter(l => l.trim()); }
+function short(s, n) { s = String(s || "").replace(/\s+/g, " ").trim(); return s.length > n ? s.slice(0, n - 1) + "…" : s; }
+
+export function reportSummary(texts, { kind = "crash", where = "", note = "", label = "", engine = "", beta = false, latest = "" } = {}) {
+  const read = name => texts.has(name) ? (typeof texts.get(name) === "string" ? texts.get(name) : decoder.decode(texts.get(name))) : "";
+  const log = lines(read("melee_port.log"));
+  const find = re => { for (const l of log) { const m = re.exec(l); if (m) return m; } return null; };
+  const last = re => { for (let i = log.length - 1; i >= 0; --i) { const m = re.exec(log[i]); if (m) return m; } return null; };
+  const s = { facts: [], trouble: [], tail: [], crash: [] };
+
+  const cpu = find(/^cpu \(at start\): ([^,]+)/);
+  const gpu = find(/^(d3d12|d3d11|vulkan|metal|opengl|gl): using (.+?)(?: \(|$)/i);
+  const mem = find(/^memory: ([\d.]+) GB installed/);
+  const os = find(/^(?:os|system|platform): (.+)/i);
+  const pc = [cpu && short(cpu[1], 48), gpu && `${short(gpu[2], 40)} (${gpu[1].toUpperCase()})`, mem && `${Math.round(+mem[1])} GB`,
+              os && short(os[1], 40)].filter(Boolean);
+  if (pc.length) s.facts.push(["PC", pc.join(" · ")]);
+  const set = find(/^settings: ((?:D3D1[12]|Vulkan|Metal|OpenGL)[^(]*)/i);
+  if (set) s.facts.push(["Settings", short(set[1], 140)]);
+
+  const scene = last(/^scene: major ([0-9A-Fa-f]{2}) minor ([0-9A-Fa-f]{2})/);
+  const net = last(/^netplay summary: (.+)/);
+  let doing = "";
+  if (scene) { const major = parseInt(scene[1], 16); doing = SCENES[major] || `scene ${scene[1]}.${scene[2]}`; }
+  if (net) {
+    const g = k => (new RegExp("\\b" + k + " (\\S+)")).exec(net[1])?.[1];
+    const bits = [g("mode") && g("mode") + " match", g("secs") && Math.round(+g("secs")) + " s",
+                  g("p50") && "ping " + g("p50") + " ms", g("rollbacks") && g("rollbacks") + " rollbacks",
+                  +g("desyncs") ? g("desyncs") + " desyncs" : "", g("result") && "result " + g("result")].filter(Boolean);
+    doing = (doing ? doing + "; last online game: " : "last online game: ") + bits.join(", ");
+  }
+  if (doing) s.facts.push(["Doing", doing]);
+  const ver = v => String(v || "").match(/\d+(?:\.\d+)+/)?.[0].split(".").map(Number) || null;
+  const older = (a, b) => { for (let i = 0; i < Math.max(a.length, b.length); ++i) if ((a[i] || 0) !== (b[i] || 0)) return (a[i] || 0) < (b[i] || 0); return false; };
+  if (ver(label) && ver(latest) && older(ver(label), ver(latest))) s.facts.push(["Old build", `the current release is ${latest}`]);
+
+  const crash = lines(read("melee_port_crash.txt")).filter(l => !/^\[Privacy/.test(l));
+  s.crash = crash.slice(0, 10).map(l => short(l, 160));
+  const seen = new Set();
+  for (let i = log.length - 1; i >= 0 && s.trouble.length < 6; --i) {
+    const l = log[i];
+    if (NOISE.test(l) || !TROUBLE.test(l)) continue;
+    const key = l.replace(/\d+/g, "#").slice(0, 40);
+    if (seen.has(key)) continue;
+    seen.add(key); s.trouble.unshift(short(l, 160));
+  }
+  for (let i = log.length - 1; i >= 0 && s.tail.length < 8; --i) if (!NOISE.test(log[i])) s.tail.unshift(short(log[i], 160));
+  const launcherSeen = new Set();
+  const launcher = lines(read("launcher.log")).filter(l => TROUBLE.test(l) && !NOISE.test(l) && !/Matchmaking shut down/.test(l))
+    .reverse().filter(l => { const k = l.replace(/^\d{4}-\d\d-\d\d [\d:]+ /, ""); if (launcherSeen.has(k)) return false; launcherSeen.add(k); return true; })
+    .slice(0, 3).reverse().map(l => short(l, 160));
+  if (launcher.length) s.launcher = launcher;
+  s.head = (kind === "logs" ? "📄 **Logs** (not a crash)" : "💥 **Crash**") + ` · ${label || "?"} · ${engine || "?"}` + (beta ? " · Beta lobby" : "");
+  s.where = where; s.note = note;
+  return s;
+}
+
+function fence(rows) { return "```text\n" + rows.join("\n").replace(/``/g, "``\u200b") + "\n```"; }
+
+// The Discord message: 2000 characters at most, the most useful parts first. Log lines are short bullets (a code
+// block wraps a long line across the narrow channel); the whole log is in the attached file.
+function bullet(line) { return "- `" + short(line, 110).replace(/`/g, "'") + "`"; }
+export function discordContent(s, extras = []) {
+  const parts = [s.head + (extras.length ? " · " + extras.join(" · ") : "")];
+  if (s.where) parts.push("`" + short(s.where, 200).replace(/`/g, "'") + "`");
+  if (s.note && s.note.trim()) parts.push("> " + short(s.note.replace(/^\[Beta: new lobby system\]\s*/, ""), 400));
+  for (const [k, v] of s.facts) parts.push(`**${k}:** ${v}`);
+  const tryAdd = (title, rows, most, first = false) => {
+    if (!rows || !rows.length) return;
+    const piece = `**${title}**\n` + (first ? rows.slice(0, most) : rows.slice(-most)).map(bullet).join("\n");
+    if (parts.join("\n").length + piece.length + 1 <= 1990) parts.push(piece);
+  };
+  tryAdd("Crash", s.crash, 6, true);
+  tryAdd("Problems in the log", s.trouble, 5);
+  if (!s.crash.length && !s.trouble.length) tryAdd("Last lines", s.tail, 3);
+  tryAdd("Launcher", s.launcher, 3);
+  let out = parts.join("\n");
+  if (out.length > 2000) out = out.slice(0, 1999) + "…";
+  return out;
+}
+
+// The same summary as Markdown, for the top of the file.
+export function summaryMarkdown(s) {
+  let out = "## Summary\n\n" + s.head.replace(/\*\*/g, "") + "\n\n";
+  if (s.where) out += "- **Crash line:** " + short(s.where, 300).replace(/`/g, "'") + "\n";
+  if (s.note && s.note.trim()) out += "- **Player says:** " + short(s.note, 600) + "\n";
+  for (const [k, v] of s.facts) out += `- **${k}:** ${v}\n`;
+  out += "\n";
+  if (s.crash.length) out += "### Crash\n\n" + fence(s.crash) + "\n\n";
+  if (s.trouble.length) out += "### Problems in the log\n\n" + fence(s.trouble) + "\n\n";
+  if (s.tail.length) out += "### Last lines\n\n" + fence(s.tail) + "\n\n";
+  if (s.launcher) out += "### Launcher\n\n" + fence(s.launcher) + "\n\n";
+  return out;
 }

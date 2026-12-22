@@ -4,7 +4,7 @@
 // Reports are stored in KV (REPORTS) and pulled with tools/pull_reports.py through /admin/*, which
 // needs the Worker secret ADMIN_TOKEN. Each report is also posted to the private Discord channel when FORWARD_DISCORD is "1".
 // Limits: zip only, 8 MB, one report per IP per 2 minutes, 100 per day in total (Durable Object QUOTA).
-import { InvalidZip, sanitizedReport } from "./crash_markdown.js";
+import { InvalidZip, discordContent, sanitizedReport } from "./crash_markdown.js";
 
 const MAX_BYTES = 8 * 1024 * 1024;
 const PER_IP_SECONDS = 120;
@@ -85,6 +85,19 @@ function decodeNote(value) {
   try { return decodeURIComponent(value || "").slice(0, 2000); } catch { return ""; }
 }
 
+// The newest published version, so a report from an old build says so. Cached for an hour; never fails a send.
+let latestCache = { at: 0, tag: "" };
+async function latestRelease() {
+  if (Date.now() - latestCache.at < 3600 * 1000) return latestCache.tag;
+  latestCache.at = Date.now();
+  try {
+    const r = await fetch("https://api.github.com/repos/Hero88go/melee-unlocked/releases/latest",
+      { headers: { "user-agent": "melee-crash-relay", accept: "application/vnd.github+json" }, signal: AbortSignal.timeout(3000) });
+    if (r.ok) latestCache.tag = String((await r.json()).tag_name || "").replace(/^v/, "");
+  } catch {}
+  return latestCache.tag;
+}
+
 export default {
   async fetch(request, env) {
     const url = new URL(request.url);
@@ -118,7 +131,8 @@ export default {
     try {
       report = sanitizedReport(body, request.headers.get("x-mu-version"),
         request.headers.get("x-mu-engine"), request.headers.get("x-mu-crash") || "",
-        decodeNote(request.headers.get("x-mu-note")), kind, request.headers.get("x-mu-beta") === "lobby");
+        decodeNote(request.headers.get("x-mu-note")), kind, request.headers.get("x-mu-beta") === "lobby",
+        await latestRelease());
     } catch (error) {
       if (error instanceof InvalidZip) return new Response("unsupported diagnostic zip", { status: 415 });
       throw error;
@@ -143,9 +157,9 @@ export default {
         // the crash line, and a player can run an older game from the launcher's Versions list.
         // Logs are a player's "Send logs" (the game kept running), not a crash: said so in the text
         // and the file names, so the channel does not read as a list of crashes.
-        content: kind === "logs"
-          ? `Logs (not a crash): ${report.label} (${report.engine})${report.beta ? " [Beta lobby]" : ""}`
-          : `Crash report: ${report.label} (${report.engine})${report.beta ? " [Beta lobby]" : ""}\n${report.where}`,
+        // Owner 12-21: the post itself says what happened (player's words, PC, what they were doing, the crash
+        // and the log's problem lines), so a report is understood without opening the file.
+        content: discordContent(report.summary, [report.trace && "trace", report.picture && "screenshot"].filter(Boolean)),
         allowed_mentions: { parse: [] },
       }));
       const reportId = now.getTime();

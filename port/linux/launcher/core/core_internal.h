@@ -34,6 +34,7 @@ void apply_language();   // lang_core.cpp: after launcher.ini is read
 void yglobby_tick();
 std::string lobby_view_json();   // the game's YouGame page (muLobbyView), yglobby_core.cpp   // on the UI thread: party room starts
 void move_codeflow_signin();
+void party_game_closed();   // yglobby_core.cpp: this player's game closed, the party may Start again
 std::string room_disc(int variant);   // mods_core.cpp
 // The lobby's sign-in by code (launcher_yglobby, yglobby_core.cpp), for files that cannot include its header.
 std::string lobby_token(bool force);
