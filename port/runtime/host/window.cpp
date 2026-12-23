@@ -85,6 +85,8 @@
 #endif
 #ifdef __APPLE__
 #include "../../mac/embed_mac.h"
+#include "mac_chat_keys.h"
+#include "chat_wire.h"
 #endif
 #ifdef __APPLE__
 #include <SDL_syswm.h>

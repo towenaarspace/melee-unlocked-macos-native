@@ -180,6 +180,46 @@ void show_cursor(bool visible) {
   SDL_ShowCursor(visible ? SDL_ENABLE : SDL_DISABLE);
 }
 
+#ifdef __APPLE__
+// Chat's keys, as chat_window_key on Windows: Y or U opens a line, and while one is open every key is chat's.
+// First in handle_event, so Esc closes the line and not the game. True: the event was chat's.
+bool chat_key_event(const SDL_Event& e) {
+  if (g_capturing.load()) return false;   // a key is being bound
+  if (e.type == SDL_TEXTINPUT) {
+    if (!chat::keyboard_open()) return false;
+    const std::string typed = e.text.text;
+    for (size_t i = 0; i < typed.size();) chat::char_in((uint32_t)chat::wire::next_code_point(typed, i));
+    return true;
+  }
+  if (e.type != SDL_KEYDOWN) return false;
+  const auto& key = e.key.keysym;
+  const int physical = vk_from_scancode(key.scancode);   // what a binding is stored as
+  mac_chat_keys::Press press;
+  press.vk = key.sym >= SDLK_a && key.sym <= SDLK_z ? 'A' + (key.sym - SDLK_a) : physical;
+  press.command = (key.mod & KMOD_GUI) != 0; press.ctrl = (key.mod & KMOD_CTRL) != 0;
+  press.option = (key.mod & KMOD_ALT) != 0; press.shift = (key.mod & KMOD_SHIFT) != 0;
+  press.repeat = e.key.repeat != 0;
+  const auto to = mac_chat_keys::route(press, chat::keyboard_open(), g_ui_capture.load());
+  switch (to.route) {
+    case mac_chat_keys::Route::Pass: return false;
+    case mac_chat_keys::Route::Swallow: return true;
+    case mac_chat_keys::Route::Paste:
+      if (char* text = SDL_GetClipboardText()) {
+        std::string utf8 = text;
+        SDL_free(text);
+        if (utf8.size() > 4096) utf8.resize(4096);
+        chat::paste(utf8);
+      }
+      return true;
+    case mac_chat_keys::Route::Chat: break;
+  }
+  bool bound = false;
+  if (g_keyboard_port_mask.load(std::memory_order_relaxed))
+    for (size_t i = 0; i < (size_t)BindAction::Count; ++i) if (g_key_bindings.vk[i] == physical) bound = true;
+  return chat::key_down(press.vk, press.shift, to.ctrl, press.option, bound);
+}
+#endif
+
 // The mouse in the menus (Beta, owner 12-04), as wnd_proc on Windows: moves, clicks and the wheel to mouse_menu.
 void mouse_menu_event(const SDL_Event& e) {
   if (host::mouse_menu::on() && !g_ui_capture.load()) {
@@ -241,6 +281,9 @@ void handle_event(const SDL_Event& e) {
   }
   if (g_x11_embed && (e.type == SDL_KEYDOWN || e.type == SDL_KEYUP) &&
       (!g_embed_focus_requested || !linux_compat::window_focused())) return;
+#endif
+#ifdef __APPLE__
+  if (chat_key_event(e)) return;
 #endif
   // Esc with the game's YouGame box on screen is its Back, as on Windows (wnd_proc): before the
   // embedded route, full screen, the Esc menu, ImGui and the game's bindings.

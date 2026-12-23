@@ -987,7 +987,11 @@ void fold_locked() {
   g_settings.css_show = !g_settings.css_show;
   g_settings_changed = true;
   host::log("chat: on the select %s", g_settings.css_show ? "shown" : "hidden");
+  #ifdef __APPLE__
+  if (g_settings.css_show) note("Chat shown. Shift+Cmd+H or Z + D-pad Down hides it");
+#else
   if (g_settings.css_show) note("Chat shown. Ctrl+H or Z + D-pad Down hides it");
+#endif
 }
 
 void neutralize_pads(PadView pads[4], unsigned keyboard_ports) {

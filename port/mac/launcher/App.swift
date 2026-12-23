@@ -55,8 +55,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 struct LauncherCommands: Commands {
   @ObservedObject var store: Store
   @Environment(\.openSettings) private var openSettings
+  @Environment(\.openWindow) private var openWindow
   var body: some Commands {
-    CommandGroup(replacing: .newItem) {}
+    CommandGroup(replacing: .newItem) {
+      Button(L("Open replay...")) { openReplay() }.keyboardShortcut("o", modifiers: [.command])
+    }
+    // The sidebar's pages in its order: Command+1 to Command+6.
+    CommandMenu(L("Go")) {
+      ForEach(Array(Page.shortcuts.enumerated()), id: \.element) { n, page in
+        Button(page.title) { store.page = page; openWindow(id: "main"); store.refresh() }
+          .keyboardShortcut(KeyEquivalent(Character(String(n + 1))), modifiers: [.command])
+      }
+      Divider()
+      // Always enabled: the menu bar learns of a page change too late to disable it by page.
+      Button(L("Refresh")) { if store.page == .replays { Core.act("replays_refresh") }; store.refresh() }
+        .keyboardShortcut("r", modifiers: [.command])
+    }
     CommandMenu(L("Look")) {
       Button(L("Launcher color...")) { LauncherColor.shared.show(store.app["skin_color"].i()) }
       Button(L("Default color")) { Core.act("skin_color", ["n": -1]) }.disabled(!store.app["skin_color_set"].b)

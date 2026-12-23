@@ -14,8 +14,8 @@ import zipfile
 
 ROOT = Path(__file__).resolve().parents[2]
 CONTENT = ROOT/'build-mac-content'
-WINDOWS = 'MeleeUnlocked-1.0.98-win64.zip'
-WINDOWS_SHA = '2366d14302ecc8f8754e4560c66cc9790d60f1d3cb361a47032183dd7a8e5a2d'
+WINDOWS = 'MeleeUnlocked-1.1.10-win64.zip'
+WINDOWS_SHA = '92de6a64d9b2fd6660dd236fca10015a96a96b0745f924f0c32d52c89b0e551c'
 RUNTIME = 'onnxruntime-osx-universal2-1.23.2.tgz'
 RUNTIME_SHA = '49ae8e3a66ccb18d98ad3fe7f5906b6d7887df8a5edd40f49eb2b14e20885809'
 STAGES = ('base_battlefield.overlay.dat', 'base_finaldestination.overlay.dat', 'VERSION', 'README.txt', 'LICENSE.md')
@@ -64,7 +64,7 @@ def prepare(archives, content=CONTENT):
     with zipfile.ZipFile(windows) as base:
         for folder, filenames in [('StageBuilder', STAGES), ('ProAI', (*MODELS, 'catalog.json'))]:
             for name in filenames:
-                store(f'{folder}/{name}', base.read(f'MeleeUnlocked-1.0.98/{folder}/{name}'))
+                store(f'{folder}/{name}', base.read(f'{WINDOWS[:-len("-win64.zip")]}/{folder}/{name}'))
     with tarfile.open(runtime) as archive:
         prefix = './' + RUNTIME[:-4] + '/'
         for name, target in NOTICES.items():

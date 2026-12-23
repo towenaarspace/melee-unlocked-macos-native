@@ -36,9 +36,22 @@ int main(int argc, char** argv) {
   fs::create_directories(dir / "lang/pc-settings");
   { std::ofstream(dir / "launcher.ini") << "iso=/x\r\nlanguage=de\r\n"; }
   { std::ofstream(dir / "lang/pc-settings/de.txt") << "\xEF\xBB\xBF# comment\nVideo = Bild\nTap jump off = Tippspringen aus\n"
-                                                   "Background = Hintergrund\nBroken line without separator\nLine = Eins\\nZwei\n"; }
+                                                   "Background = Hintergrund\nKeys (Ctrl+F3, Ctrl+M) = Tasten (Ctrl+F3, Ctrl+M)\nBroken line without separator\nLine = Eins\\nZwei\n"; }
   CHECK(settings_lang::launcher_choice(dir.string()) == "de");
   settings_lang::init(dir.string());
+  // The Mac names its own keys, in either language; the files keep the Ctrl names.
+  {
+    const std::string shown = settings_lang::text("Keys (Ctrl+F3, Ctrl+M)"), plain = settings_lang::text("Not translated: Ctrl+E");
+#ifdef __APPLE__
+    CHECK(shown == "Tasten (Cmd+F3, Shift+Cmd+M)");
+    CHECK(plain == "Not translated: Cmd+E");
+    CHECK(settings_lang::text("Keys (Ctrl+F3, Ctrl+M)") == settings_lang::text("Keys (Ctrl+F3, Ctrl+M)"));   // kept, not rebuilt
+    CHECK(std::string(settings_lang::widget_label("Keys (Ctrl+F3, Ctrl+M)")) == "Tasten (Cmd+F3, Shift+Cmd+M)###Keys (Ctrl+F3, Ctrl+M)");
+#else
+    CHECK(shown == "Tasten (Ctrl+F3, Ctrl+M)");
+    CHECK(plain == "Not translated: Ctrl+E");
+#endif
+  }
   CHECK(settings_lang::code() == "de");
   CHECK(std::string(settings_lang::text("Video")) == "Bild");
   const char* untranslated = "Not in the file";

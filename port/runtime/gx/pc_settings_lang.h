@@ -150,7 +150,7 @@ inline bool cjk() { const std::string& c = code(); return c == "ja" || c == "ko"
 
 // The text to show for `english`: its translation, else `english` itself. An ImGui id suffix ("Name##page") is kept
 // after the translated name. The pointer stays valid for the life of the process.
-inline const char* text(const char* english) {
+inline const char* translated(const char* english) {
   if (!english || !*english) return english;
   State& s = state();
   if (s.table.empty()) return english;
@@ -169,6 +169,31 @@ inline const char* text(const char* english) {
   auto& kept = s.composed[english];
   if (kept.empty()) { kept = it->second + hash; s.shown.insert(kept.c_str()); }
   return kept.c_str();
+}
+
+// text(), with the shortcuts named as this computer has them: the Mac's Command stands in for Ctrl, with Shift where
+// macOS keeps the plain one (Command+H hides, Command+M minimizes). The language files keep the Ctrl names.
+inline const char* text(const char* english) {
+  const char* shown = translated(english);
+#ifdef __APPLE__
+  if (shown && std::strstr(shown, "Ctrl+")) {
+    State& s = state();
+    std::lock_guard<std::mutex> lock(s.mutex);
+    auto& kept = s.composed[std::string("\x02") + shown];
+    if (kept.empty()) {
+      kept = shown;
+      for (size_t at = 0; (at = kept.find("Ctrl+", at)) != std::string::npos;) {
+        const char key = at + 5 < kept.size() ? kept[at + 5] : 0;
+        const char* name = key == 'H' || key == 'M' ? "Shift+Cmd+" : "Cmd+";
+        kept.replace(at, 5, name);
+        at += std::strlen(name);
+      }
+      s.shown.insert(kept.c_str());
+    }
+    return kept.c_str();
+  }
+#endif
+  return shown;
 }
 
 // For an ImGui widget that draws its own label: the translation shown, the English kept as the id

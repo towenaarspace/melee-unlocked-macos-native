@@ -493,8 +493,12 @@ void input_line(float x0, float y0, float x1, float y1, float u, float px, const
   for (const auto& p : ps) total += p.w;
   float text_end = (g_input_plain || t->join_capture) ? x1 - pad : ex;
   if (!t->capture && !t->picker && !t->mute_list) {
-    const char* full = g_input_plain ? (t->pad ? "D-pad Down: Emoji" : "Ctrl+E: Emoji")
-                                     : (t->pad ? "D-pad Down" : "Ctrl+E");
+#ifdef __APPLE__
+    const char* emoji_key = g_input_plain ? "Cmd+E: Emoji" : "Cmd+E";
+#else
+    const char* emoji_key = g_input_plain ? "Ctrl+E: Emoji" : "Ctrl+E";
+#endif
+    const char* full = !t->pad ? emoji_key : g_input_plain ? "D-pad Down: Emoji" : "D-pad Down";
     const char* short_hint = t->pad && g_input_plain ? "Down: Emoji" : full;
     const float hint_px = px * 0.8f, gap = px * 0.45f;
     for (const char* shortcut : {full, short_hint}) {

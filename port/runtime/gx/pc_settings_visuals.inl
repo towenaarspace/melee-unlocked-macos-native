@@ -262,12 +262,8 @@ static void settings_search_box() {
     test_query_set = true;
     if (const char* q = host::test_env::getenv("MELEE_TEST_SETTINGS_SEARCH")) std::snprintf(g_search_text, sizeof g_search_text, "%s", q);
   }
-  // ImGui maps Command to KeyCtrl when macOS behaviors are enabled.
-#ifdef __APPLE__
-  constexpr auto search_hint = "Search all settings (Cmd+F)";
-#else
-  constexpr auto search_hint = "Search all settings (Ctrl+F)";
-#endif
+  // Ctrl+F or "/" from anywhere in the settings puts the cursor in the box. On a Mac ImGui reports Command as KeyCtrl,
+  // and settings_lang::text names it so.
   const ImGuiIO& io = ImGui::GetIO();
   if (!ImGui::IsAnyItemActive() &&
       ((io.KeyCtrl && ImGui::IsKeyPressed(ImGuiKey_F, false)) || ImGui::IsKeyPressed(ImGuiKey_Slash, false)))
@@ -279,7 +275,7 @@ static void settings_search_box() {
     ImGui::PushStyleColor(ImGuiCol_FrameBgActive, ImVec4(0.094f, 0.110f, 0.239f, 1.0f));   // ink-700
     ImGui::PushStyleVar(ImGuiStyleVar_FrameRounding, 0.0f);
     ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(28.0f, 7.0f));
-    ImGui::InputTextWithHint("##settings_search", settings_lang::text(search_hint), g_search_text, sizeof g_search_text);
+    ImGui::InputTextWithHint("##settings_search", settings_lang::text("Search all settings (Ctrl+F)"), g_search_text, sizeof g_search_text);
     const ImVec2 sa = ImGui::GetItemRectMin(), sb = ImGui::GetItemRectMax();
     const bool s_hot = ImGui::IsItemActive() || ImGui::IsItemFocused();
     gx::redesigned::settings_theme::draw_search_chrome(
@@ -287,7 +283,7 @@ static void settings_search_box() {
     ImGui::PopStyleVar(2);
     ImGui::PopStyleColor(3);
   } else {
-    ImGui::InputTextWithHint("##settings_search", settings_lang::text(search_hint), g_search_text, sizeof g_search_text);
+    ImGui::InputTextWithHint("##settings_search", settings_lang::text("Search all settings (Ctrl+F)"), g_search_text, sizeof g_search_text);
   }
   g_search = g_search_text[0] != 0;
   g_search_hits = 0;

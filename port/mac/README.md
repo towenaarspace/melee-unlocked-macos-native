@@ -87,7 +87,24 @@ layer, number and owner PID, plus window-ID membership.
 | Cmd+F or / | Search in Settings |
 | Option+Return | Toggle fullscreen |
 | Shift+Esc | Leave fullscreen |
+| Ctrl+Cmd+F | Toggle fullscreen (the Window menu's own item) |
 | F11 | Toggle the legacy menu when enabled |
+| Cmd+F3 | Lab view on or off |
+| Y / U | Chat to everyone / to your team. Not in a match when the key is bound to a keyboard fighter. |
+| Cmd+V, Cmd+E, Shift+Cmd+M | While typing in chat: paste, emoji and fighter icons, the mute list |
+| Shift+Cmd+H | Hide or show chat on the online select |
+
+Command+H and Command+M stay macOS's Hide and Minimize. Chat's Ctrl shortcuts from Windows work too.
+
+**Launcher shortcuts:**
+
+| Keys | Action |
+| --- | --- |
+| Cmd+1 to Cmd+6 | Play, Spectate, Game, Replays, Mods, Build |
+| Cmd+P | Play Melee |
+| Cmd+O | Open a replay |
+| Cmd+R / Cmd+F | On Replays: refresh / search |
+| Cmd+comma, Cmd+K, Shift+Cmd+comma | Settings, find a setting, classic settings |
 
 Some keyboards require Fn with function keys. The embedded YouGame window
 keeps its own Escape and fullscreen controls.

@@ -5,6 +5,10 @@ import AppKit
 import SwiftUI
 import UniformTypeIdentifiers
 
+@MainActor func openReplay() {
+  guard let path = pickFile(L("Open a replay"), ["slp", "slpz"]) else { return }
+  Core.act("replay_browse", ["s": path]); Core.act("replay_watch", ["s": path])
+}
 func pickFile(_ title: String, _ types: [String]) -> String? {
   let p = NSOpenPanel(); p.title = title; p.canChooseDirectories = false; p.allowsMultipleSelection = false
   p.allowedContentTypes = types.compactMap { UTType(filenameExtension: $0) }
@@ -147,6 +151,7 @@ struct ReplaysPage: View {
   @State private var selection: Set<Int> = []
   @State private var statsShown = false
   @State private var historyShown = false
+  @FocusState private var searching: Bool
   var body: some View {
     let r = store.replays, rows = r["rows"].a, o = store.app["options"]
     VStack(spacing: 0) {
@@ -183,12 +188,14 @@ struct ReplaysPage: View {
     .navigationTitle(L("Replays"))
     .navigationSubtitle(String(format: L("%d of %d"), rows.count, r["total"].i()))
     .searchable(text: $store.replayFilter, prompt: L("Search players, codes, stages"))
+    .searchFocused($searching)
+    .background(Button("") { searching = true }.keyboardShortcut("f", modifiers: .command).hidden())
     .onChange(of: store.replayFilter) { _, _ in store.refresh() }
     .toolbar {
       ToolbarItemGroup {
         Button { Core.act("replay_live") } label: { Label(r["live"].b ? L("Stop watching live") : L("Watch live"), systemImage: "dot.radiowaves.left.and.right") }
         Button { Core.act("replay_queue_play") } label: { Label(String(format: L("Watch queue (%d)"), r["queue"].i()), systemImage: "list.number") }.disabled(r["queue"].i() == 0)
-        Button { if let p = pickFile(L("Open a replay"), ["slp", "slpz"]) { Core.act("replay_browse", ["s": p]); Core.act("replay_watch", ["s": p]) } } label: { Label(L("Open replay..."), systemImage: "folder") }
+        Button { openReplay() } label: { Label(L("Open replay..."), systemImage: "folder") }
         Menu {
           Picker(L("Sort"), selection: Binding(get: { o["replay_sort"].i() }, set: { Core.act("option", ["s": "replay_sort", "n": $0]) })) {
             ForEach(0..<4, id: \.self) { Text(L(["Most recent", "Least recent", "Longest game", "Shortest game"][$0])).tag($0) }

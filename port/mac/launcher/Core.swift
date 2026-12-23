@@ -127,6 +127,7 @@ private func passwordPrompt(_ out: UnsafeMutablePointer<CChar>?, _ capacity: Int
 
 enum Page: String, CaseIterable, Identifiable {
   case play, spectate, game, replays, mods, build, report
+  static let shortcuts: [Page] = [.play, .spectate, .game, .replays, .mods, .build]   // Command+1...
   var id: String { rawValue }
   var title: String {
     switch self {
