@@ -82,7 +82,7 @@ with tempfile.TemporaryDirectory(prefix='mu-pages-') as tmp:
             shutil.copy2(f, evidence / f.name)
     problems = []
     names = [p['name'] for p in summary['pages']]
-    if names != ['play', 'spectate', 'game', 'replays', 'mods', 'build']:
+    if names != ['play', 'spectate', 'game', 'replays', 'mods', 'build', 'leaderboard']:
         problems.append(f'pages: {names}')
     for p in summary['pages']:
         for key in ('colours', 'colours@2x'):

@@ -296,6 +296,7 @@ void open(const std::string& code, int variant, bool public_room, int privacy, c
   {
     std::lock_guard<std::mutex> lock(mutex);
     state.code = selected; state.variant = variant;
+    state.listed = creating && public_room;
     state.privacy = creating ? privacy : kPublic; state.pass = pass;   // host: the room's rule; guest: the password it offers
     state.is_friend = callbacks.is_friend;
     state.name = yougame::account().name + "'s room";

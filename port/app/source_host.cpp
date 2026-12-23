@@ -6677,6 +6677,13 @@ void set_mod_directory(const char* path) {
 }
 
 void set_mod_iso(const char* path) {
+  // A mod disc deleted since it was chosen (an in-game restart keeps the choice) is left out: the whole game stopped with
+  // "file_size: The system cannot find the file specified" (12-22).
+  std::error_code ec;
+  if (!std::filesystem::is_regular_file(std::filesystem::u8path(path), ec)) {
+    host::log("mods: %s is not there any more; starting without it", std::filesystem::u8path(path).filename().u8string().c_str());
+    return;
+  }
   g_mod_layers.push_back({mods::LayerKind::Iso, std::filesystem::u8path(path)});
   g_explicit_mod_layers.push_back(g_mod_layers.back());
 }

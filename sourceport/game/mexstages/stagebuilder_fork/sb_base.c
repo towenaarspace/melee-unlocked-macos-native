@@ -1,4 +1,4 @@
-/* The in-game editor's base stage (this fork only). The editor draws every stage with its live pool, a set of
+/* The in-game editor's base stage. The editor draws every stage with its live pool, a set of
  * joints and collision lines the Stage Builder adds to Battlefield's (or Final Destination's) file. So that nobody
  * has to bake anything or run a command, a Stage Builder session plays on a base stage: the host's file from the
  * player's own disc with only the live pool added. The game makes it itself, in memory, when the stage select opens
@@ -26,6 +26,11 @@
 #include <mu_shim.h>
 
 #include "sb_base_merge.h"
+#include "../stagebuilder/sb_editor.h"
+
+#include <melee/gr/grdatfiles.h>
+#include <melee/gr/types.h>
+#include <sysdolphin/baselib/archive.h>
 
 int snprintf(char* buffer, __SIZE_TYPE__ size, const char* format, ...); /* the host's (as shim/mu_controls.c) */
 
@@ -57,10 +62,43 @@ typedef struct SbBase {
     int state;          /* 0 not tried, 1 ready, -1 failed this run */
 } SbBase;
 
-static SbBase s_base[2] = {
+/* One per Stage Builder host, in sb_editor.c's order (SbHost). The release carries the first two; the others come with
+ * a downloaded stage that needs one (SB_LIBRARY_DIR/bases), and without it the game does not offer them. Dream Land, Yoshi's Story and Fountain of Dreams are
+ * backdrop hosts: their base stage keeps the stage's backdrop and hazards and drops its floor and platforms. */
+#define SB_BASE_COUNT 5
+static SbBase s_base[SB_BASE_COUNT] = {
     { "GrNBa.dat", SB_KIT_DIR "/base_battlefield.overlay.dat", "sb_stage_battlefield", NULL, 0, 0 },
     { "GrNLa.dat", SB_KIT_DIR "/base_finaldestination.overlay.dat", "sb_stage_finaldestination", NULL, 0, 0 },
+    { "GrOp.dat", SB_LIBRARY_DIR "/bases/base_dreamland.overlay.dat", "sb_stage_dreamland", NULL, 0, 0 },
+    { "GrSt.dat", SB_LIBRARY_DIR "/bases/base_yoshistory.overlay.dat", "sb_stage_yoshistory", NULL, 0, 0 },
+    { "GrIz.dat", SB_LIBRARY_DIR "/bases/base_fountain.overlay.dat", "sb_stage_fountain", NULL, 0, 0 },
 };
+
+/* The base stage entry for external stage id `stage` (31 Battlefield, 32 Final Destination, 28 Dream Land, 8 Yoshi's
+ * Story, 2 Fountain of Dreams), or NULL. */
+static SbBase* sb_base_of(int stage)
+{
+    const int host = sb_editor_host_of_stage(stage);
+    return host >= 0 && host < SB_BASE_COUNT ? &s_base[host] : NULL;
+}
+
+/* Whether the base stage for external stage `stage` can be made here: its overlay file is there (or it was made). */
+int sb_base_installed(int stage)
+{
+    const SbBase* b = sb_base_of(stage);
+    if (b == NULL) {
+        return 0;
+    }
+    if (b == &s_base[0] || b == &s_base[1] || b->state == 1) {
+        return 1; /* the release's own: a missing file is reported by sb_base_make */
+    }
+    void* f = sb_b_fopen(b->overlay, "rb");
+    if (f == NULL) {
+        return 0;
+    }
+    sb_b_fclose(f);
+    return 1;
+}
 
 static volatile int s_read_state;
 
@@ -168,7 +206,7 @@ static void sb_base_status(const char* text)
     OSReport("sb_base: %s", text);
 }
 
-/* Make the base stage for host 0 (Battlefield) or 1 (Final Destination) from the disc's file. */
+/* Make the base stage for one host from the disc's file. */
 static void sb_base_make(SbBase* b, const u8* disc, uint32_t disc_size)
 {
     char line[160];
@@ -199,13 +237,13 @@ static void sb_base_make(SbBase* b, const u8* disc, uint32_t disc_size)
     sb_base_status(line);
 }
 
-/* Have the base stage for external stage `stage` (31 Battlefield, 32 Final Destination) ready: the stage select
+/* Have the base stage for external stage `stage` (any host: sb_base_of) ready: the stage select
  * (sb_play.c), a session start (shim/mu_lab.c) and sb_online.c call it. Takes a few milliseconds, once a run. */
 void sb_base_prepare(int stage)
 {
-    SbBase* b = stage == 31 ? &s_base[0] : stage == 32 ? &s_base[1] : NULL;
-    if (b == NULL || b->state != 0) {
-        return;
+    SbBase* b = sb_base_of(stage);
+    if (b == NULL || b->state != 0 || !sb_base_installed(stage)) {
+        return; /* an optional one downloaded later in the run is picked up then */
     }
     /* A Stage Builder stage installed in the host's own slot (Mods/Files) is played as installed. */
     uint32_t n = 0;
@@ -227,7 +265,7 @@ void sb_base_prepare(int stage)
 /* sb_online.c: whether the base stage for external stage `stage` is ready to serve. */
 int sb_base_ready(int stage)
 {
-    const SbBase* b = stage == 31 ? &s_base[0] : stage == 32 ? &s_base[1] : NULL;
+    const SbBase* b = sb_base_of(stage);
     return b != NULL && b->state == 1 && b->data != NULL;
 }
 
@@ -247,7 +285,7 @@ const void* sb_dvd_override(const char* path, unsigned int* size)
     while (*path == '/') {
         path++;
     }
-    for (int i = 0; i < 2; i++) {
+    for (int i = 0; i < SB_BASE_COUNT; i++) {
         SbBase* b = &s_base[i];
         if (b->state == 1 && b->data != NULL) {
             const char* f = b->file;
@@ -262,4 +300,14 @@ const void* sb_dvd_override(const char* path, unsigned int* size)
         }
     }
     return NULL;
+}
+
+/* The decomp's stage code (stagebuilder-native.patch): whether the stage file loaded now is a Stage Builder file (a
+ * base stage or an installed stage: both carry the sb_behaviours root). Yoshi's Story then skips Randall and Fountain
+ * of Dreams its platforms' collision, which the base stage removed. */
+int sb_base_loaded(void)
+{
+    UnkArchiveStruct* files = grDatFiles_801C6330(0);
+    HSD_Archive* archive = files != NULL ? files->unk0 : NULL;
+    return archive != NULL && HSD_ArchiveGetPublicAddress(archive, "sb_behaviours") != NULL;
 }

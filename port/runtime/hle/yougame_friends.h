@@ -258,6 +258,46 @@ inline constexpr const char* kArenaOpenFailed = "Couldn't open the arena. Try ag
 inline constexpr const char* kArenaInviteFailed = "Couldn't send the invite. Press Z to try again.";
 // home: the player's own room code (friends_room_contract::home_room), asked of Melee Unlocked's launcher, which
 // picks a held room's code itself; empty under the app, whose hold picks its own.
+// The hold's visibility for a Create: the dialog's privacy (0 public, 1 friends, 2 private) when it gave one, else public
+// or invite only. 1 public, 0 invite only, -1 YouGame's default (friends only).
+inline int create_visibility(int privacy, bool public_room) {
+  if (privacy == 0) return 1;
+  if (privacy == 1) return -1;
+  if (privacy == 2) return 0;
+  return public_room ? 1 : 0;
+}
+// The public room the player whose own room is `home` hosts now, from the launcher's lobby view: a public room has a new
+// code each time, and a friend knows only the player's code. Empty when none is listed, or two rooms fit. A room the
+// launcher holds (mu-launcher) is not one a game can join.
+inline std::string listed_room_of_home(const json& view, const std::string& home) {
+  if (!view.is_object() || !friends_room_contract::is_home_room(home)) return {};
+  const auto rooms = view.find("rooms");
+  if (rooms == view.end() || !rooms->is_array()) return {};
+  const auto text = [](const json& o, const char* key) {
+    const auto it = o.is_object() ? o.find(key) : o.end();
+    return it != o.end() && it->is_string() ? it->get<std::string>() : std::string();
+  };
+  std::string found;
+  for (const auto& r : *rooms)   // a room its host's launcher shares says whose it is (launcher_room_sharing.h make_open)
+    if (text(r, "home") == home && friends_room_contract::valid_code(text(r, "code")) &&
+        friends_room_contract::declared_mode(text(r, "native_mode"))) return text(r, "code");
+  for (const char* list : {"friends", "players"}) {
+    const auto people = view.find(list);
+    if (people == view.end() || !people->is_array()) continue;
+    for (const auto& person : *people) {
+      const std::string code = text(person, "code"), name = text(person, "name"), in = text(person, "room");
+      if (code.empty() || friends_room_contract::home_room(code) != home) continue;
+      for (const auto& r : *rooms) {
+        const std::string candidate = text(r, "code");
+        if (!friends_room_contract::valid_code(candidate) || !friends_room_contract::declared_mode(text(r, "native_mode"))) continue;
+        if (candidate != in && (name.empty() || text(r, "host") != name)) continue;
+        if (!found.empty() && found != candidate) return {};
+        found = candidate;
+      }
+    }
+  }
+  return found;
+}
 inline json lobby_v2_hold(const std::string& compatibility, int visibility = -1, const std::string& home = {}, const std::string& mode = "ffa") {
   if (!lobby_v2_compatibility(compatibility)) throw std::runtime_error("Invalid Friends v2 compatibility");
   json q = {{"type", "mpFriend"}, {"hold", true}, {"players", 6}, {"compatibility", compatibility},

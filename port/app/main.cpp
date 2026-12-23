@@ -1489,7 +1489,8 @@ static int __cdecl check_avx2_before_anything_else() {
 #ifndef MELEE_NEEDS_AVX2
   return 0;   // built for an older baseline: nothing here to require
 #else
-  if (cpu_has_avx2()) return 0;
+  // MELEE_TEST_NO_AVX2 (tests): this processor counts as one without it.
+  if (cpu_has_avx2() && !GetEnvironmentVariableW(L"MELEE_TEST_NO_AVX2", nullptr, 0)) return 0;
   hand_off_to_compat_build();
   // Say which processor and which of the four conditions failed. A player who is told "your CPU is
   // too old" and believes otherwise has no way to settle it, and neither do we: this makes the

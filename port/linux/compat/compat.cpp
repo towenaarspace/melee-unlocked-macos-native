@@ -1117,6 +1117,7 @@ struct HttpConnect { HttpSession* session; std::string host; INTERNET_PORT port;
 struct HttpRequest {
   HttpConnect* connect; std::string verb, path; bool secure; std::vector<std::string> headers;
   std::string body, response; size_t read_at = 0; long status = 0; bool done = false; bool follow;
+  long long date = 0;   // the answer's Date header (WinHttpServerDate)
   int connect_ms, receive_ms;
   bool upgrade = false;
   HINTERNET websocket = nullptr;
@@ -1267,6 +1268,13 @@ BOOL WinHttpReceiveResponse(HINTERNET request, LPVOID) {
   if (r->receive_ms > 0) { curl_easy_setopt(curl, CURLOPT_LOW_SPEED_TIME, std::max(1L, (long)r->receive_ms / 1000)); curl_easy_setopt(curl, CURLOPT_LOW_SPEED_LIMIT, 1L); }
   curl_easy_setopt(curl, CURLOPT_WRITEFUNCTION, curl_write);
   curl_easy_setopt(curl, CURLOPT_WRITEDATA, &r->response);
+  curl_easy_setopt(curl, CURLOPT_HEADERDATA, r);
+  curl_easy_setopt(curl, CURLOPT_HEADERFUNCTION, +[](char* data, size_t size, size_t count, void* user) -> size_t {
+    const std::string line(data, size * count);
+    if (line.size() > 5 && strncasecmp(line.c_str(), "date:", 5) == 0)
+      if (const time_t at = curl_getdate(line.c_str() + 5, nullptr); at > 0) static_cast<HttpRequest*>(user)->date = (long long)at;
+    return size * count;
+  });
   curl_easy_setopt(curl, CURLOPT_NOSIGNAL, 1L);
   const CURLcode rc = winhttp_perform(curl, r->cancelled);
   long os_error = 0;
@@ -1299,6 +1307,10 @@ BOOL WinHttpQueryHeaders(HINTERNET request, DWORD level, LPCWSTR, LPVOID buffer,
     std::memcpy(buffer, text.c_str(), bytes); *length = bytes - sizeof(wchar_t);
   }
   return TRUE;
+}
+long long WinHttpServerDate(HINTERNET request) {
+  auto* a = static_cast<Any*>(request);
+  return a && a->kind == Kind::Request ? static_cast<HttpRequest*>(a->p)->date : 0;
 }
 BOOL WinHttpQueryDataAvailable(HINTERNET request, LPDWORD available) {
   auto* a = static_cast<Any*>(request);

@@ -73,7 +73,7 @@ jobs:
           key: ${{ steps.host.outputs.key }}
 
       - name: Install GCC 14
-        run: sudo apt-get update -q && sudo apt-get install -y -q gcc-14 g++-14 ninja-build ccache
+        run: sudo apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=30 update -q && sudo apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=30 install -y -q gcc-14 g++-14 ninja-build ccache
 
       - name: Compiler cache for the game library
         if: github.workflow != 'Release Stage Builder game libraries'
@@ -116,8 +116,10 @@ jobs:
       # two generated headers, made from the symbol map (tools/gen_port_headers.py): no game data.
       - name: Install the host's libraries
         if: steps.host-cache.outputs.cache-hit != 'true'
+        # A download that stops partway is retried by apt (above); this ends a hung step instead of the 6-hour job limit.
+        timeout-minutes: 20
         run: |
-          sudo apt-get install -y -q libcurl4-openssl-dev libusb-1.0-0-dev libsdl2-dev libglew-dev libgl-dev \
+          sudo apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=30 install -y -q libcurl4-openssl-dev libusb-1.0-0-dev libsdl2-dev libglew-dev libgl-dev \
             libx11-dev libxext-dev libssl-dev libavformat-dev libavcodec-dev libswscale-dev libswresample-dev \
             libavutil-dev glslang-tools spirv-cross \
             qt6-base-dev qt6-svg-dev qt6-wayland qt6-base-dev-tools patchelf
@@ -189,7 +191,7 @@ jobs:
           ref: ${{ inputs.ref }}
 
       - name: Install GCC 14
-        run: sudo apt-get update -q && sudo apt-get install -y -q gcc-14 g++-14
+        run: sudo apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=30 update -q && sudo apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=30 install -y -q gcc-14 g++-14
 
       - name: Stage transfer tests and fuzzing
         run: |
@@ -371,6 +373,7 @@ jobs:
         run: |
           python3 tools/build_stagebuilder_kit.py --source _sb --work "$RUNNER_TEMP/sbkit"
           mkdir -p kit && cp -r "$RUNNER_TEMP/sbkit/StageBuilder" kit/
+          mkdir -p overlays && cp kit/StageBuilder/*.dat "$RUNNER_TEMP"/sbkit/extra-bases/*.dat overlays/
           mkdir -p /tmp/plans /tmp/hsdtool && cp "$RUNNER_TEMP"/sbkit/plans/* /tmp/plans/ && cp -r "$RUNNER_TEMP"/sbkit/hsdtool/* /tmp/hsdtool/
           ls -la kit/StageBuilder
 
@@ -378,22 +381,22 @@ jobs:
       # by hsdtool verify and compared joint by joint; then mutated inputs under ASan/UBSan.
       - name: The game's join matches hsdtool's bake
         run: |
-          sudo apt-get install -y -q gcc >/dev/null
+          sudo apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=30 install -y -q gcc >/dev/null
           gcc -O1 -g -fsanitize=address,undefined -fno-sanitize-recover=all -Wall -Wextra -Werror -o /tmp/merge \
             port/tests/sb_base_merge_test.c sourceport/game/mexstages/stagebuilder_fork/sb_base_merge.c
           h="dotnet /tmp/hsdtool/hsdtool.dll"
-          for host in battlefield finaldestination; do
+          for host in battlefield finaldestination dreamland yoshistory fountain; do
             for kind in plain rich; do
               $h synth-base /tmp/host.dat $host $kind
-              /tmp/merge /tmp/host.dat kit/StageBuilder/base_$host.overlay.dat /tmp/joined.dat
+              /tmp/merge /tmp/host.dat overlays/base_$host.overlay.dat /tmp/joined.dat
               $h verify /tmp/joined.dat /tmp/plans/base_$host.plan.json
               $h bake /tmp/host.dat /tmp/plans/base_$host.plan.json /tmp/baked.dat
               $h dump-deep /tmp/joined.dat > /tmp/joined.txt
               $h dump-deep /tmp/baked.dat > /tmp/baked.txt
               diff -u /tmp/baked.txt /tmp/joined.txt
             done
-            /tmp/merge /tmp/joined.dat kit/StageBuilder/base_$host.overlay.dat   # refuses a Stage Builder stage
-            /tmp/merge --fuzz /tmp/host.dat kit/StageBuilder/base_$host.overlay.dat 20000
+            /tmp/merge /tmp/joined.dat overlays/base_$host.overlay.dat   # refuses a Stage Builder stage
+            /tmp/merge --fuzz /tmp/host.dat overlays/base_$host.overlay.dat 20000
           done
 
       - uses: actions/upload-artifact@v4

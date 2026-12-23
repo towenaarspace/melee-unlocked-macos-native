@@ -341,7 +341,7 @@ struct ChatLineView: View {
     let p = store.player(user: line["sender"].s, name: line["name"].s)
     let mentionsMe = !store.myName.isEmpty && !line["mine"].b && line["body"].s.localizedCaseInsensitiveContains("@" + store.myName)
     HStack(alignment: .top, spacing: 8) {
-      if head { Avatar(main: store.chatMain(line), name: line["name"].s, size: compact ? 24 : 32).padding(.top, 2) }
+      if head { ChatAvatar(line: line, size: compact ? 24 : 32).padding(.top, 2) }
       else { Color.clear.frame(width: compact ? 24 : 32, height: 1) }
       VStack(alignment: .leading, spacing: 2) {
         if let parent = replyParent { ReplyQuote(parent: parent) }
@@ -380,6 +380,21 @@ struct ChatLineView: View {
   }
 }
 
+/// Walter, Melee Unlocked's helper, by his exact YouGame username (as on Windows, launcher_skin_beta.inl
+/// is_walter_account): his own picture and a BOT tag. A player who takes his name never passes as him.
+func isWalter(_ line: J) -> Bool { line["sender"].s.lowercased() == "retrokoala-6530" }
+struct ChatAvatar: View {
+  @EnvironmentObject var store: Store
+  let line: J, size: CGFloat
+  var body: some View {
+    if isWalter(line), let img = ChatCodes.picture("walter", size: size) {
+      Image(nsImage: img).frame(width: size, height: size)
+    } else {
+      Avatar(main: store.chatMain(line), name: line["name"].s, size: size)
+    }
+  }
+}
+
 struct LineHead: View {
   @EnvironmentObject var store: Store
   let line: J, player: J?
@@ -394,7 +409,11 @@ struct LineHead: View {
           .foregroundStyle(tagColour != 0 ? TagLook.color(UInt32(tagColour)) : line["mine"].b ? Color.accentColor : nameColor(line["name"].s))
       }
       .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
-      if let player, !player["tag"].s.isEmpty { TagView(word: player["tag"].s, style: player["tag_look"].i(86)) }
+      if isWalter(line) {
+        Text("BOT").font(.system(size: 10, weight: .bold)).foregroundStyle(.white)
+          .padding(.horizontal, 5).padding(.vertical, 1)
+          .background(RoundedRectangle(cornerRadius: 4).fill(Color(red: 0.345, green: 0.396, blue: 0.949)))
+      } else if let player, !player["tag"].s.isEmpty { TagView(word: player["tag"].s, style: player["tag_look"].i(86)) }
       if store.chatTimes { Text(chatStamp(line["at"].d)).font(.caption).foregroundStyle(.tertiary) }
     }
   }
@@ -503,7 +522,7 @@ struct ReplyQuote: View {
     HStack(spacing: 4) {
       Image(systemName: "arrowshape.turn.up.left.fill").font(.caption2)
       if !parent["name"].s.isEmpty {
-        Avatar(main: store.chatMain(parent), name: parent["name"].s, size: 16)
+        ChatAvatar(line: parent, size: 16)
         Text(parent["name"].s).fontWeight(.semibold)
       }
       chatText(parent["body"].s, me: store.myName, size: 14).lineLimit(1)

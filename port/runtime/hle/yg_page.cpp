@@ -446,8 +446,8 @@ static bool listed_join_result(const directory_join::JoinTarget& target) {
 static bool create_room_here() {   // the empty rooms' Create a room (owner 12-08): your own room, Friends privacy
   host::log("yougame page (beta): Create a room from the empty room list");
   yougame::set_launcher_session(true);
-  slippi::native_practice::submit_launcher_friends_create(false, true);
   yougame::set_friends_room_settings(1, 6, std::string());   // 12-18: six seats, so 3v3 fits (Hjalmar: "lobby gets full after 4")
+  slippi::native_practice::submit_launcher_friends_create(false, true);
   return true;
 }
 bool create_room() { return create_room_here(); }

@@ -1871,3 +1871,5 @@ On the Friends lobby's select, each player with voice chat on: green while they 
 Your replays keep the match's voice chat (a .voice file beside the replay), and it plays\nwith the replay. Only on your PC; delete the .voice file to remove it. = Ваши повторы сохраняют голосовой чат матча (файл .voice рядом с повтором), и он звучит\nвместе с повтором. Только на вашем ПК; удалите файл .voice, чтобы убрать его.
 Players in this match = Игроки в этом матче
 Mute %s (P%d)%s = Заглушить %s (P%d)%s
+SEND LOGS SO HERO OR SEIMY CAN FIX THE BUGS = ОТПРАВЬТЕ ЖУРНАЛ, ЧТОБЫ HERO ИЛИ SEIMY ИСПРАВИЛИ ОШИБКИ
+Opens a box for a short note. Nothing is sent until you press Send. = Открывает поле для короткой заметки. Ничего не отправляется, пока вы не нажмёте «Отправить».

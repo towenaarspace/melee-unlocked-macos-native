@@ -215,7 +215,7 @@ std::string lobby_view_json() {
                      {"rules", utf8(r.rules)}, {"players", r.players}, {"size", r.size}, {"in_game", r.in_game},
                      {"native_mode", utf8(r.native_mode)}, {"supported", r.supported},
                      {"members", members}, {"room_attributes", r.attributes}, {"friend", by_friend},
-                     {"locked", yg::room_locked(utf8(r.code))}});
+                     {"home", utf8(r.home)}, {"locked", yg::room_locked(utf8(r.code))}});
   }
   json players = json::array();
   static const char* const kTiers[6] = {"Bronze", "Silver", "Gold", "Platinum", "Diamond", "Challenger"};
@@ -255,6 +255,14 @@ void yglobby_tick() {
   // Beside lobby-now.json, the room this PC's game is in. The folder can be chosen after start-up.
   if (static std::string dir; dir != g_dir) { dir = g_dir; yg::set_board_file(wide(g_dir + "/User/lobby-board.txt")); }
 #endif
+  static auto listing_at = std::chrono::steady_clock::now();
+  if (const auto now = std::chrono::steady_clock::now(); now - listing_at >= std::chrono::seconds(2)) {
+    listing_at = now;
+    for (const auto& note : yg::listing_notes()) {
+      host::log("%s", note.log.c_str());
+      if (note.missing) say(L"YouGame's own list leaves your room out, so your launcher shares it. Players see it on 1.1.6 or newer.");
+    }
+  }
   std::vector<RoomLaunch> due;
   { std::lock_guard<std::mutex> lock(g_room_mutex); due.swap(g_room_launches); }
   for (const auto& l : due) room_launch_now(l.variant, l.code, l.host, l.ready);
@@ -345,6 +353,7 @@ Data current() {
   o.me_known = d.me_known; o.players_known = d.players_known;
   o.me_matches = d.me_matches; o.me_wins = d.me_wins; o.me_losses = d.me_losses;
   o.me_tier = yg::my_tier(d); o.me_label = in::utf8(d.me_label); o.me_history = d.me_history;
+  for (const auto& r : d.leaders) o.leaders.push_back({in::utf8(r.name), in::utf8(r.user), r.place, r.rating, r.wins, r.matches});
   return o;
 }
 std::string status_line(const std::string& what) {

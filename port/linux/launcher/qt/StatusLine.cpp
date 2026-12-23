@@ -23,7 +23,8 @@ void paint_status_line(Paint& c, const State& st, double bottom) {
   const QString extension = QStringLiteral("Launch with YouGame extension");
   const double language_w = melee_text::width(s.language, n);
   const double update_w = s.update.isEmpty() ? 0.0 : melee_text::width(s.update, n);
-  const double language_x = 960 - language_w - (update_w > 0 ? update_w + 16 : 0);
+  const double language_x = c.R - 4 - language_w   // the page's right edge (960 in the 1264 px window)
+                           - (update_w > 0 ? update_w + 16 : 0);
   const double extension_w = melee_text::width(extension, n) + 20;
   const double extension_x = language_x - 34 - extension_w;
   const double content_right = extension_x - 12;

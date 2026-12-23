@@ -1871,3 +1871,5 @@ On the Friends lobby's select, each player with voice chat on: green while they 
 Your replays keep the match's voice chat (a .voice file beside the replay), and it plays\nwith the replay. Only on your PC; delete the .voice file to remove it. = 你的回放会保留对局的语音聊天(回放旁的 .voice 文件),并随回放\n播放。仅保存在你的电脑上;删除 .voice 文件即可移除。
 Players in this match = 本场对局的玩家
 Mute %s (P%d)%s = 静音 %s(P%d)%s
+SEND LOGS SO HERO OR SEIMY CAN FIX THE BUGS = 发送日志，让 HERO 或 SEIMY 修复问题
+Opens a box for a short note. Nothing is sent until you press Send. = 打开一个填写简短说明的窗口。按下发送之前不会发送任何内容。

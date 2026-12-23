@@ -79,7 +79,7 @@ int main() {
   const auto home = ::yougame::friends_room_contract::home_room("FOX#779");
   const std::string key = "friends-lobby-2:test";
   const auto recovered = ::yougame::friends_room_contract::admission_home(home, key);
-  const auto same = ::yougame::friends_room_contract::same_admission_home;
+  const auto same = [](const std::string& actual, const std::string& requested, const std::string& k) { return ::yougame::friends_room_contract::same_admission_home(actual, requested, k); };
   assert(!recovered.empty() && recovered != home);
   assert(same(home, home, key) && same(recovered, home, key));
   assert(!same(recovered, home, key + "other") && !same(recovered, "", key));
@@ -87,6 +87,73 @@ int main() {
   assert(recovered != ::yougame::friends_room_contract::keyed_home_room(home, key));
   using launcher::room_sharing::Room;
   Room shared;
+  {   // whether YouGame lists a hosted public room: only a list read after the room opened counts
+    launcher::room_sharing::ListingWatch w;
+    assert(w.step("roomaaaa1234", 1000, 500, false, 3).log.empty());       // read before the room
+    assert(w.step("roomaaaa1234", 32000, 31000, false, 3).log.empty());    // too early to say
+    const auto missing = w.step("roomaaaa1234", 80000, 77000, false, 3);
+    assert(missing.missing && missing.log.find("NOT on YouGame's list after 76 s (the list has 3 rooms)") != std::string::npos);
+    assert(w.step("roomaaaa1234", 110000, 107000, false, 3).log.empty());  // once
+    const auto late = w.step("roomaaaa1234", 140000, 137000, true, 4);
+    assert(!late.missing && late.log.find("is on YouGame's list after 136 s") != std::string::npos);
+    assert(w.step("roomaaaa1234", 170000, 167000, true, 4).log.empty());
+    assert(w.step("roomaaaa1234", 200000, 197000, false, 3).log.find("left YouGame's list") != std::string::npos);
+    assert(w.step("roombbbb1234", 210000, 197000, false, 3).log.empty());  // another room starts over
+    assert(!w.step("roombbbb1234", 240000, 227000, true, 4).log.empty());
+    assert(w.step("", 250000, 249000, false, 3).log.empty() && w.code.empty());
+  }
+  {   // a public room YouGame leaves out is told from launcher to launcher
+    namespace rs = launcher::room_sharing;
+    rs::ListingWatch w;
+    w.step("roomaaaa1234", 1000, 0, false, 0);
+    assert(w.share);                                    // told at once: YouGame's own row wins once it has one (unlisted)
+    w.step("roomaaaa1234", 32000, 31000, false, 0);
+    assert(w.share);
+    w.step("roomaaaa1234", 62000, 61000, true, 1);
+    assert(!w.share);                                   // listed after all: taken back
+    w.step("", 63000, 61000, false, 0);
+    assert(!w.share);
+    // a PC whose clock is wrong reads the room by YouGame's time
+    assert(rs::clock_skew(1000000, 1000000) == 0 && rs::clock_skew(1000010, 1000000) == 0 && rs::clock_skew(0, 1000000) == 0);
+    const int64_t wrong = 1000000 + 16 * 3600, right = wrong + rs::clock_skew(1000000, wrong);
+    rs::OpenRoom seen;
+    assert(right == 1000000 && !rs::parse_open(rs::make_open("roomaaaa1234", 1000000, "ffa", 6, 1), wrong, &seen) &&
+           rs::parse_open(rs::make_open("roomaaaa1234", 1000000, "ffa", 6, 1), right, &seen));
+    // the launcher's room and its game's room are one lobby
+    rs::Room both;
+    const json entry = rs::with_party(rs::make_entry(true, true, "public1234", 1000, 6, "ffa"), "m0aaaaaa1234");
+    assert(entry.size() == 7 && rs::party_of(entry) == "m0aaaaaa1234" && rs::parse_entry(entry, 1010, &both) && both.code == "public1234" && both.attributes == -1);
+    assert(rs::with_party(json::array(), "m0aaaaaa1234").empty() && rs::with_party(rs::make_entry(true, true, "public1234", 1000, 6, "ffa"), "").size() == 5 &&
+           rs::with_party(rs::make_entry(true, true, "public1234", 1000, 6, "ffa"), "PUBLIC1234").size() == 5 && rs::party_of(json::array({1, 2})).empty());
+    const std::string home = ::yougame::friends_room_contract::home_room("FOX#779");
+    rs::OpenRoom r;
+    assert(rs::parse_open(rs::make_open("roomaaaa1234", 5000, "ffa", 6, 1, home), 5100, &r) && r.size == 6 && r.players == 1 && r.home == home);
+    assert(rs::parse_open(rs::make_open("m0aaaaaa1234", 5000, "mu-launcher", 8, 3), 5010, &r) && r.home.empty());
+    assert(r.user.empty());   // the host is the entry's own key (open:<user>), never something the entry says
+    assert(!rs::parse_open(rs::make_open("roomaaaa1234", 5000, "ffa", 6, 1), 5150, &r));          // old
+    assert(!rs::parse_open(rs::make_open("roomaaaa1234", 5000, "ffa", 6, 1), 4900, &r));          // from the future
+    assert(rs::make_open("roomaaaa1234", 5000, "ffa", 6, 6).empty() && rs::make_open("bad code", 5000, "ffa", 6, 1).empty() &&
+           rs::make_open("roomaaaa1234", 5000, "ranked", 6, 1).empty());
+    assert(!rs::parse_open(json::parse(R"(["roomaaaa1234",1e300,"ffa",6,1,""])"), 5000, &r));
+    assert(!rs::parse_open(json::parse(R"(["roomaaaa1234",5000,"ffa",6,1,"not a home"])"), 5000, &r));
+    const auto rows = rs::unlisted({{"ROOMAAAA1234", "ffa", "", 6, 1}, {"roombbbb1234", "ffa", "", 6, 1}, {"roombbbb1234", "ffa", "", 6, 2}}, {"roomaaaa1234"});
+    assert(rows.size() == 1 && rows[0].code == "roombbbb1234");   // YouGame's row wins, and one row a room
+  }
+  {   // the codes a player's room is held under when YouGame refuses the first: host and friend agree, none repeats
+    namespace c = ::yougame::friends_room_contract;
+    const std::string mine = c::home_room("FOX#779"), k = "friends-lobby-2:mu-any-p2";
+    const auto copies = c::admission_copies(mine, k, "1.1.6");
+    assert(copies.size() == 4 && copies[0] == c::admission_home(mine, k) && copies == c::admission_copies(mine, k, "1.1.6"));
+    assert(std::set<std::string>(copies.begin(), copies.end()).size() == 4);
+    const auto later = c::admission_copies(mine, k, "1.1.7");
+    assert(later[2] == copies[2] && later[3] != copies[3]);       // versions of one kind meet; the last is one version's own
+    for (const auto& copy : copies) assert(c::valid_code(copy) && c::same_admission_home(copy, mine, k, "1.1.6"));
+    assert(!c::same_admission_home(copies[1], c::home_room("FOX#780"), k, "1.1.6"));
+    assert(c::open_admission_room(mine, k, "1.1.6", {}) == mine && c::open_admission_room(mine, k, "1.1.6", {mine}) == copies[0]);
+    assert(c::open_admission_room(mine, k, "1.1.6", {copies[0], mine}) == copies[1]);
+    assert(c::open_admission_room(mine, k, "1.1.6", {mine, copies[0], copies[1], copies[2], copies[3]}).empty());   // the host then holds a new room
+    assert(c::admission_copies("notahome1234", k, "1.1.6").empty());   // a room's own code has no other
+  }
   const auto public_room = launcher::room_sharing::make_entry(true, true, "public1234", 1000, 4, "singles");
   assert(public_room.size() == 5 && public_room[4] == true);
   assert(launcher::room_sharing::parse_entry(public_room, 1050, &shared));

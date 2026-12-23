@@ -130,6 +130,11 @@ bool staging_env();
 std::string site_url();
 // A GET with the launcher's own YouGame sign-in (its web view): the HTTP status (0: none) and the body. Never throws.
 int site_get(const std::string& path, std::string* body);
+// The time by YouGame's clock (room_sharing::clock_skew): this PC's, corrected from the Date of the last answer when it is
+// 30 s or more off. A virtual machine 16 hours ahead threw every shared room away as old (12-22).
+void note_server_time(void* request);
+long long server_now();
+std::vector<std::string> take_public_notes();   // what YouGame answered about each public room asked for, for the log
 // A public YouGame endpoint that does not need a player session. Never throws; 0 means no response.
 int site_public_get(const std::string& path, std::string* body);
 // The bridge: started once, it answers until the launcher exits. A new launch token per game start;

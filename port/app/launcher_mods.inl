@@ -629,6 +629,9 @@ void rescan() { std::lock_guard<std::mutex> lock(g_install_mutex); scan_installe
 // row's Play does (owner 11-24: "the play button need to auto play the source port with ace"). Before, PLAY always
 // started the normal game while the status line said "Mod (1) active: ACE". Layers (20XX TE, TM-CE, asset mods) load
 // inside the normal game, so they are not counted; two discs On start neither (which one is not ours to guess).
+bool whole_disc(const Installed& m, const std::string& selected) {
+  return !m.copy && runs_here(m) && m.kind != "te" && m.kind != "tmce" && m.kind != "asset_mod" && !catalog_core::play_engine(m, selected).empty();
+}
 bool disc_for_play(const std::string& selected, std::string* iso, std::string* key, std::string* kind, std::string* engine) {
   const View current = view();
   if (!current.ready) request_view();
@@ -636,13 +639,36 @@ bool disc_for_play(const std::string& selected, std::string* iso, std::string* k
   int discs = 0;
   for (const auto& entry : current.installed) {
     const auto& m = entry.second;
-    if (!m.enabled || m.copy || !runs_here(m) || m.kind == "te" || m.kind == "tmce" || m.kind == "asset_mod") continue;
-    if (catalog_core::play_engine(m, selected).empty()) continue;
+    if (!m.enabled || !whole_disc(m, selected)) continue;
     pick = &m; ++discs;
   }
   if (discs != 1) return false;
   *iso = pick->path; *key = pick->key; *kind = pick->kind; *engine = catalog_core::play_engine(*pick, selected);
   return true;
+}
+// The Play button's arrow (Bee 12-22: "letting the Play Melee button default to a specific mod"): the installed discs it can
+// start. The pick is the Mods page's own On switch, so the button, the page and the status line always agree: the picked
+// disc goes on and the other discs off; an empty key is normal Melee, all of them off. Skins and layers keep their switch.
+std::vector<PlayDisc> play_discs(const std::string& selected) {
+  std::vector<PlayDisc> out;
+  const View current = view();
+  if (!current.ready) request_view();
+  for (const auto& entry : current.installed)
+    if (whole_disc(entry.second, selected)) out.push_back({entry.second.key, entry.second.name, entry.second.enabled});
+  return out;
+}
+void choose_play_disc(const std::string& selected, const std::string& key) {
+  std::thread([selected, key] {
+    std::lock_guard<std::mutex> lock(g_install_mutex);
+    std::string error;
+    bool changed = false;
+    for (const auto& disc : play_discs(selected)) {
+      if (disc.on == (disc.key == key)) continue;
+      if (catalog_core::enable_pack(fs::u8path(settings_ini_path()), disc.key, disc.key == key, &error)) changed = true;
+      else set_status(disc.key, error);
+    }
+    if (changed) scan_installed();
+  }).detach();
 }
 std::string summary() {
   std::string packs;

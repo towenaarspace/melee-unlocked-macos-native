@@ -163837,7 +163837,7 @@ index 71afb9e8b..9fdd33f25 100644
  
      gobj = Item_80268B18(&spawn_item);
      if (gobj != NULL) {
-@@ -382,7 +376,7 @@ bool itLinkhookshot_UnkMotion8_Anim(Item_GObj* arg0)
+@@ -382,12 +376,17 @@ bool itLinkhookshot_UnkMotion8_Anim(Item_GObj* arg0)
      item = GET_ITEM(arg0);
      jobj = arg0->hsd_obj;
      link_0 = item->xDD4_itemVar.linkhookshot.x0;
@@ -163846,7 +163846,17 @@ index 71afb9e8b..9fdd33f25 100644
      while ((link_0 != NULL) && link_0->x2C_b0) {
          link_0 = link_0->next;
          var_r5 += 1;
-@@ -484,7 +478,7 @@ void it_802A2EE4(Item_GObj* arg0)
+     }
+     temp_f1 = (f32) var_r5 / (f32) attr->x2C;
++#ifdef MU_NATIVE
++    /* A mod's hookshot can be a model without the tip joint. The console wrote its spin and scale to low memory and played on
++     * (player crash 12-22, a custom disc's Young Link). */
++    if (jobj->child == NULL || jobj->child->child == NULL) return 0;
++#endif
+     jobj->child->child->rotate.z = 6.2831855f * temp_f1;
+     temp_f0 = (f32) ((0.6499999761581421 * (1.0 - (f64) temp_f1)) +
+                      0.3499999940395355);
+@@ -484,7 +483,7 @@ void it_802A2EE4(Item_GObj* arg0)
  
      Item* item = GET_ITEM(arg0);
      itLinkHookshotAttributes* attr =
@@ -163855,7 +163865,7 @@ index 71afb9e8b..9fdd33f25 100644
      ItemLink* item_link = item->xDD4_itemVar.linkhookshot.x0;
      Fighter* fp = item->owner->user_data;
  
-@@ -559,7 +553,7 @@ static void fn_802A3110(HSD_GObj* arg0)
+@@ -559,7 +558,7 @@ static void fn_802A3110(HSD_GObj* arg0)
      ItemLink* item_link;
      Fighter* fp;
  
@@ -163864,7 +163874,7 @@ index 71afb9e8b..9fdd33f25 100644
      fp = item->owner->user_data;
      (void) fp;
      item_link = item->xDD4_itemVar.linkhookshot.x0;
-@@ -591,7 +585,7 @@ void it_802A3254(Item_GObj* arg0)
+@@ -591,7 +590,7 @@ void it_802A3254(Item_GObj* arg0)
      Fighter* fp;
      u8 _padB[4];
  
@@ -163873,7 +163883,7 @@ index 71afb9e8b..9fdd33f25 100644
      fp = item->owner->user_data;
      (void) fp;
      item_link = item->xDD4_itemVar.linkhookshot.x4;
-@@ -631,7 +625,7 @@ void fn_802A33A0(Item_GObj* arg0)
+@@ -631,7 +630,7 @@ void fn_802A33A0(Item_GObj* arg0)
      u8 _padB[4];
  
      item = GET_ITEM(arg0);
@@ -163882,7 +163892,7 @@ index 71afb9e8b..9fdd33f25 100644
      fp = fn_802A33A0_GetFighter(item);
  
      item_link = item->xDD4_itemVar.linkhookshot.x4;
-@@ -663,7 +657,7 @@ void it_802A3500(Item_GObj* arg0)
+@@ -663,7 +662,7 @@ void it_802A3500(Item_GObj* arg0)
      u8 _padB[8];
      Item* item = GET_ITEM(arg0);
      itLinkHookshotAttributes* attr =
@@ -163891,7 +163901,7 @@ index 71afb9e8b..9fdd33f25 100644
      ItemLink* item_link;
      Fighter* fp = item->owner->user_data;
  
-@@ -693,7 +687,7 @@ void it_802A3630(Item_GObj* arg0)
+@@ -693,7 +692,7 @@ void it_802A3630(Item_GObj* arg0)
      u8 _pad[4];
      Item* item = GET_ITEM(arg0);
      itLinkHookshotAttributes* attr =
@@ -163900,7 +163910,7 @@ index 71afb9e8b..9fdd33f25 100644
      Fighter* fp = item->owner->user_data;
      ItemLink* item_link = item->xDD4_itemVar.linkhookshot.x4;
      Fighter* fp2;
-@@ -733,7 +727,7 @@ void it_802A3828(Item_GObj* gobj)
+@@ -733,7 +732,7 @@ void it_802A3828(Item_GObj* gobj)
  {
      Item* item = GET_ITEM(gobj);
      itLinkHookshotAttributes* attr =
@@ -163909,7 +163919,7 @@ index 71afb9e8b..9fdd33f25 100644
      ItemLink* item_link;
      Fighter* fp = GET_FIGHTER(item->owner);
      Fighter* fp2;
-@@ -787,7 +781,7 @@ void it_802A39FC(Item_GObj* gobj)
+@@ -787,7 +786,7 @@ void it_802A39FC(Item_GObj* gobj)
      Item* item = gobj->user_data;
      Fighter* fp;
      itLinkHookshotAttributes* attr =
@@ -163918,23 +163928,12 @@ index 71afb9e8b..9fdd33f25 100644
      f32 temp_f30_2;
      Vec3 pos;
      Vec3 pos_2;
-@@ -870,7 +864,7 @@ void itLinkhookshot_UnkMotion8_Phys(Item_GObj* gobj)
+@@ -870,7 +869,29 @@ void itLinkhookshot_UnkMotion8_Phys(Item_GObj* gobj)
      item->xDD4_itemVar.linkhookshot.x10 = it_802A39FC;
  }
  
 -float it_802A3C98(Vec3* arg0, Vec3* arg1, Vec3* arg2)
 +MU_NO_CONTRACT float it_802A3C98(Vec3* arg0, Vec3* arg1, Vec3* arg2)
- {
-     f32 inv;
-     f32 len;
-@@ -889,6 +883,30 @@ float it_802A3C98(Vec3* arg0, Vec3* arg1, Vec3* arg2)
-     arg2->z *= inv;
-     return len;
- }
-+#ifdef MU_NATIVE
-+/* The console inlines this into every caller in this file, where the fresh differences sit in
-+ * registers and the squares fuse; the out-of-line copy other files call does not fuse. */
-+static inline float it_802A3C98_inl(Vec3* arg0, Vec3* arg1, Vec3* arg2)
 +{
 +    f32 inv;
 +    f32 len;
@@ -163953,12 +163952,23 @@ index 71afb9e8b..9fdd33f25 100644
 +    arg2->z *= inv;
 +    return len;
 +}
++#ifdef MU_NATIVE
++/* The console inlines this into every caller in this file, where the fresh differences sit in
++ * registers and the squares fuse; the out-of-line copy other files call does not fuse. */
++static inline float it_802A3C98_inl(Vec3* arg0, Vec3* arg1, Vec3* arg2)
+ {
+     f32 inv;
+     f32 len;
+@@ -889,6 +910,8 @@ float it_802A3C98(Vec3* arg0, Vec3* arg1, Vec3* arg2)
+     arg2->z *= inv;
+     return len;
+ }
 +#define it_802A3C98(a0, a1, a2) it_802A3C98_inl(a0, a1, a2)
 +#endif
  
  s32 it_802A3D90(ItemLink* item_link)
  {
-@@ -1170,7 +1188,8 @@ void it_802A4758(ItemLink* link_0, Vec3* arg1, itLinkHookshotAttributes* arg2,
+@@ -1170,7 +1193,8 @@ void it_802A4758(ItemLink* link_0, Vec3* arg1, itLinkHookshotAttributes* arg2,
          len = it_802A3C98(&link_1->pos, &link_0->pos, &vec);
  
          if (len > arg2->x30) {
@@ -163968,7 +163978,7 @@ index 71afb9e8b..9fdd33f25 100644
          }
  
          link_0 = link_1;
-@@ -1278,7 +1297,7 @@ s32 it_802A4BFC(ItemLink* link_0, Vec3* arg1, itLinkHookshotAttributes* attr,
+@@ -1278,7 +1302,7 @@ s32 it_802A4BFC(ItemLink* link_0, Vec3* arg1, itLinkHookshotAttributes* attr,
      Vec3 pos1;
      UNUSED u8 pad1[8];
      Vec3 pos2;
@@ -163977,7 +163987,7 @@ index 71afb9e8b..9fdd33f25 100644
      PAD_STACK(7 * 4);
      if (fp->motion_id == 0xD4) {
          if (fp->mv.ca.specials.grav == lk_attr->x88) {
-@@ -1838,7 +1857,7 @@ bool it_802A6A78(ItemLink* link_0, Vec3* arg1, itLinkHookshotAttributes* arg2,
+@@ -1838,7 +1862,7 @@ bool it_802A6A78(ItemLink* link_0, Vec3* arg1, itLinkHookshotAttributes* arg2,
      Vec3 vec;
      f32 inv;
  
@@ -163986,7 +163996,7 @@ index 71afb9e8b..9fdd33f25 100644
      if (arg3->motion_id == 0xD4) {
          if (arg3->mv.ca.specials.grav < lk_attr->x88) {
              return true;
-@@ -2256,7 +2275,7 @@ void it_802A7B34(HSD_GObj* arg0)
+@@ -2256,7 +2280,7 @@ void it_802A7B34(HSD_GObj* arg0)
      if (fp->u.lk.xC != NULL) {
          Item* item = GET_ITEM(fp->u.lk.xC);
          itLinkHookshotAttributes* attr =

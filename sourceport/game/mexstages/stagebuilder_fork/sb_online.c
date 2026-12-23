@@ -1,13 +1,14 @@
-/* Custom stages online (this fork only): Slippi Direct 1v1, with the stage downloaded from the opponent when the host
+/* Custom stages online: Slippi Direct 1v1, with the stage downloaded from the opponent when the host
  * can (phase B).
  *
  * On the online stage select the Custom stage tile works as offline, but a pick only says which stage this player
  * wants: the match is played on it only when both players have the very same .sbstage file. Slippi itself carries
- * just the host stage (Battlefield or Final Destination), so everything else falls back to that stage by itself.
+ * just the host stage (Battlefield, Final Destination, Dream Land, Yoshi's Story or Fountain of Dreams), so everything
+ * else falls back to that stage by itself.
  *
  * When the online match scene starts (before it loads the stage), the two games compare through Slippi's quick chat,
  * as Melee Maker exchanges builds (maker/platform/online_sync.c): 3 bits per message plus a sequence bit, strict
- * ping-pong, resends on a timeout. Only when the stage the match is on is Battlefield or Final Destination:
+ * ping-pong, resends on a timeout. Only when the stage the match is on is a Stage Builder host (sb_on_is_host):
  *
  *   - the player who picked a custom stage on that host (the proposer) sends a tag and a 64-bit key: the first 8
  *     bytes of SHA-256(StageBuilder/VERSION, the file's stage.json);
@@ -20,7 +21,7 @@
  *     each player's own copy of the file, sb_dvd_override online) or the plain host stage.
  *
  * Who proposes: the player in slot 0 if it picked one, else the player in slot 1. A game that proposes nothing only
- * listens for a short while, so a match on Battlefield or Final Destination against a game without this fork starts
+ * listens for a short while, so a match on a host stage against a game without this fork starts
  * at most SB_ON_LISTEN_MS later; between two games that have it, the one proposing nothing says so and neither waits. Any failure plays the plain host stage on both.
  *
  * With more than one opponent (a YouGame Friends room of 3 to 6, Team Battle included: Slippi Direct for this game,
@@ -378,10 +379,10 @@ static int sb_on_loads(const char* path)
 /* This player's copy of the stage with hash h, into s_play_copy: 1 if found. */
 static int sb_on_find(uint64_t h)
 {
-    static const char* const dirs[3] = { SB_EXPORT_DIR, SB_IMPORT_DIR, SB_ON_DOWNLOAD_DIR };
+    static const char* const dirs[4] = { SB_EXPORT_DIR, SB_IMPORT_DIR, SB_LIBRARY_DIR, SB_ON_DOWNLOAD_DIR };
     static char names[SB_IMPORT_MAX][SB_IMPORT_NAME];
     char path[96];
-    for (int d = 0; d < 3; d++) {
+    for (int d = 0; d < 4; d++) {
         const uint32_t k = sb_list_sbstage(dirs[d], names, SB_IMPORT_MAX);
         for (uint32_t i = 0; i < k; i++) {
             snprintf(path, sizeof(path), "%s/%s", dirs[d], names[i]);
@@ -793,6 +794,27 @@ static void sb_on_check(unsigned char* out, const unsigned char* in)
     out[0] = (unsigned char) (s_have ? 1 : 0);
 }
 
+/* Whether external stage `stage` is a Stage Builder host (sb_editor.c's: Battlefield, Final Destination, Dream Land,
+ * Yoshi's Story, Fountain of Dreams): only a match there can play a custom stage. */
+static int sb_on_is_host(int stage)
+{
+    return sb_editor_host_of_stage(stage) >= 0;
+}
+
+static int sb_on_file_host(const char* path); /* below: a stage file's host, 0 if it does not load */
+
+/* A stage found or downloaded for an offer is played only on its own host: an offer is the opponent's word, and a
+ * stage on another host's base stage is not what the proposer plays. */
+static int sb_on_fits(int stage)
+{
+    const int host = sb_on_file_host(s_play_copy);
+    if (host != stage) {
+        OSReport("sb_online: %s is for stage %d, the match is on %d: not played\n", s_play_copy, host, stage);
+        return 0;
+    }
+    return 1;
+}
+
 /* Responder: listens up to listen_ms for a proposal. Returns 1 to play the custom stage, 0 for the plain one, -1 if
  * no proposal came. */
 static int sb_on_answer(uint32_t listen_ms, int stage)
@@ -816,7 +838,7 @@ static int sb_on_answer(uint32_t listen_ms, int stage)
     if (!found && s_host_transfer) {
         found = downloaded = sb_on_download(s_offer);
     }
-    if (found) {
+    if (found && sb_on_fits(stage)) {
         sb_base_prepare(stage);
         s_have = sb_base_ready(stage);
     }
@@ -948,8 +970,7 @@ static void sb_on_reset(void)
     (void) sb_on_host(&op, 1, r, sizeof(r), &got);
 }
 
-static int sb_on_dbl_host(const char* path); /* below: a stage file's host, 0 if it does not load */
-static int s_play_host; /* the host of the stage sb_on_group agreed to play (31 or 32) */
+static int s_play_host; /* the host of the stage sb_on_group agreed to play (a host's stage id) */
 
 /* The agreement with `games` other games, every one of them taking Stage Builder messages. mine: this game's pick's
  * key (0: none), its copy already in s_play_copy and offered to the host. Returns 1 to play the custom stage (the copy
@@ -1005,7 +1026,7 @@ static int sb_on_group(uint64_t mine, int stage, int games, int my_port)
             }
             have = 0;
             if (found) {
-                const int host = stage != 0 ? stage : sb_on_dbl_host(s_play_copy);
+                const int host = stage != 0 ? (sb_on_fits(stage) ? stage : 0) : sb_on_file_host(s_play_copy);
                 if (host != 0) {
                     sb_base_prepare(host);
                     have = sb_base_ready(host);
@@ -1056,6 +1077,7 @@ const char* sb_online_notice(void) { return s_notice; }
 
 void sb_online_notice_clear(void) { s_notice = ""; }
 
+
 /* sb_base.c: the players agreed to play a custom stage in this online match. */
 int sb_online_agreed(void) { return s_agreed; }
 
@@ -1087,7 +1109,7 @@ void sb_online_scene_enter(void)
     }
     int local = -1, remote = -1;
     const int stage = sb_on_stage(&local, &remote);
-    if (stage != 31 && stage != 32) {
+    if (!sb_on_is_host(stage)) {
         return;
     }
     s_host_transfer = sb_on_host_probe();
@@ -1204,17 +1226,17 @@ void sb_online_scene_exit(void)
 /* ---- matchmade Doubles: the home's pick, and the agreement at the splash ---------------------------------------- */
 
 static char s_dbl_path[96];   /* the Doubles home's custom stage, "" none */
-static int s_dbl_stage;       /* its host, 31 or 32 */
+static int s_dbl_stage;       /* its host's stage id */
 static int s_dbl_index = -1;  /* its place in the list the last press saw */
 static char s_dbl_line[48];
 
 /* The .sbstage files a pick can choose from (exports, imports, downloads), into paths; their count. */
 static int sb_on_dbl_list(char (*paths)[96], int max)
 {
-    static const char* const dirs[3] = { SB_EXPORT_DIR, SB_IMPORT_DIR, SB_ON_DOWNLOAD_DIR };
+    static const char* const dirs[4] = { SB_EXPORT_DIR, SB_IMPORT_DIR, SB_LIBRARY_DIR, SB_ON_DOWNLOAD_DIR };
     static char names[SB_IMPORT_MAX][SB_IMPORT_NAME];
     int n = 0;
-    for (int d = 0; d < 3 && n < max; d++) {
+    for (int d = 0; d < 4 && n < max; d++) {
         const uint32_t k = sb_list_sbstage(dirs[d], names, SB_IMPORT_MAX);
         for (uint32_t i = 0; i < k && n < max; i++) {
             snprintf(paths[n++], 96, "%s/%s", dirs[d], names[i]);
@@ -1223,8 +1245,8 @@ static int sb_on_dbl_list(char (*paths)[96], int max)
     return n;
 }
 
-/* The stage's host (31 Battlefield, 32 Final Destination) if the file loads, else 0. */
-static int sb_on_dbl_host(const char* path)
+/* The stage's host (its stage id: 31, 32, 28, 8 or 2) if the file loads, else 0. */
+static int sb_on_file_host(const char* path)
 {
     if (path == NULL || !path[0]) {
         return 0;
@@ -1237,7 +1259,7 @@ static int sb_on_dbl_host(const char* path)
     }
     sb_editor_init(probe, "Custom stage");
     if (sb_editor_import_sbstage(probe, path, err, sizeof(err)) == 0) {
-        host = probe->doc.host % 2u ? 32 : 31;
+        host = sb_editor_host_stage(probe->doc.host);
     } else {
         OSReport("sb_online: %s does not load (%s)\n", path, err);
     }
@@ -1253,8 +1275,8 @@ void sb_online_doubles_input(unsigned int trigger, int idle)
     if (!idle || step == 0) {
         return;
     }
-    static char paths[3 * SB_IMPORT_MAX][96];
-    const int n = sb_on_dbl_list(paths, 3 * SB_IMPORT_MAX);
+    static char paths[4 * SB_IMPORT_MAX][96];
+    const int n = sb_on_dbl_list(paths, 4 * SB_IMPORT_MAX);
     int at = s_dbl_index;
     if (at >= n) {
         at = -1;
@@ -1272,7 +1294,7 @@ void sb_online_doubles_input(unsigned int trigger, int idle)
             s_dbl_stage = 0;
             break;
         }
-        const int host = sb_on_dbl_host(paths[at]);
+        const int host = sb_on_file_host(paths[at]);
         if (host != 0) {
             snprintf(s_dbl_path, sizeof(s_dbl_path), "%s", paths[at]);
             s_dbl_stage = host;
@@ -1317,7 +1339,8 @@ const char* sb_online_doubles_line(void)
 }
 
 /* mu_slippi_splash_init, after the match's setup is in the VS data: a Doubles match's agreement, before its stage is
- * preloaded. Returns the stage every game plays instead of the drawn one (31 or 32), or 0 to keep the drawn stage. */
+ * preloaded. Returns the stage every game plays instead of the drawn one (its host's stage id), or 0 to keep the drawn
+ * stage. */
 int sb_online_splash(void)
 {
     s_splash = 0;
@@ -1352,7 +1375,7 @@ int sb_online_splash(void)
     s_splash = 1;
     uint64_t mine = 0;
     int stage = 0;
-    if (s_dbl_path[0] && (s_dbl_stage == 31 || s_dbl_stage == 32)) {
+    if (s_dbl_path[0] && sb_on_is_host(s_dbl_stage)) {
         sb_base_prepare(s_dbl_stage);
         if (sb_base_ready(s_dbl_stage)) {
             unsigned char* json = NULL;
@@ -1375,7 +1398,7 @@ int sb_online_splash(void)
     }
     OSReport("sb_online: Doubles: %s with %d other games after %u ms%s%s\n", play > 0 ? "custom stage" : "drawn stage",
              games, (unsigned) (sb_on_now_ms() - t), play > 0 ? ": " : "", play > 0 ? s_play_copy : "");
-    if (play <= 0 || (s_play_host != 31 && s_play_host != 32)) {
+    if (play <= 0 || !sb_on_is_host(s_play_host)) {
         return 0;
     }
     s_agreed = 1;

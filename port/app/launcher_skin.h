@@ -62,6 +62,9 @@ void set_chat_times(bool enabled);
 // YouGame has not listed this release: the Play page's queues box offers "Play YouGame on <older>", which calls this
 // with that version (the launcher switches to it, getting it first when needed). Returns the words to show.
 void set_play_listed(std::function<std::wstring(const std::string& version)> handler);
+// The Play button's arrow, shown while `has` says there is a mod disc to pick: `name` is the picked disc ("" normal Melee),
+// `open` shows the menu under the button at that screen point (right edge, below).
+void set_play_menu(std::function<bool()> has, std::function<std::wstring()> name, std::function<void(POINT)> open);
 void set_busy(std::function<bool()> busy);   // Callbacks::busy, set after init
 // The lobby beta's switch, under the sidebar's pages where everyone sees it (owner 12-08: "it needs to be very
 // obvious"): toggle() saves the pick and starts the launcher again; set_beta says which way it reads.

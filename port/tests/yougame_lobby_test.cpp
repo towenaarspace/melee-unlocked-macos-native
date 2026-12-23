@@ -790,11 +790,62 @@ int main() {
     json held = state(4, 0, {seat_human(0, "a", true), seat_human(1, "c", true), seat_open(2), seat_open(3)});
     held["rev"] = 5; held["setup"] = frozen;
     s.set_room_participants(json::array({{{"connectionId", "ca"}, {"id", "a"}, {"localIndex", 0}}, {{"connectionId", "cc"}, {"id", "c"}, {"localIndex", 0}}}));
+    json before = held; before.erase("setup"); before["rev"] = 4;
+    s.receive(before);                                 // in the room when it started
     s.receive(held);
     CHECK(s.has_setup() && !s.setup_unplayed());
     s.call_off_unplayed("m-live");
     CHECK(s.has_setup());
     for (const auto& f : s.due(now)) CHECK(f.value("t", "") != "end-session");
+  }
+  {   // 12-22: the host's item settings, said once while a leftover match is still in the room, are sent when it is gone
+    Session s(opts("a", false));
+    json frozen = {{"mode", "ffa"}, {"seed", 5}, {"seats", {{{"seat", 0}, {"port", 0}, {"kind", "human"}, {"id", "a"}, {"name", "a"}, {"char", 2}, {"color", 0}, {"team", 0}},
+                                         {{"seat", 1}, {"port", 1}, {"kind", "human"}, {"id", "b"}, {"name", "b"}, {"char", 2}, {"color", 0}, {"team", 0}}}},
+                   {"rules", {{"teams", false}, {"friendlyFire", false}, {"mode", "stock"}, {"stocks", 4}, {"minutes", 8}, {"pause", false}}}, {"stage", 28}};
+    json held = state(4, 0, {seat_human(0, "a", true), seat_human(1, "b", true), seat_open(2), seat_open(3)});
+    held["rev"] = 5; held["setup"] = frozen;
+    s.set_room_participants(json::array({{{"connectionId", "ca"}, {"id", "a"}, {"localIndex", 0}}, {{"connectionId", "cb"}, {"id", "b"}, {"localIndex", 0}}}));
+    s.set_host_connection("ca");
+    s.receive(held);
+    s.call_off_unplayed("m-old");
+    Session::RulesX x{}; x[0] = 0xFF; x[9] = 10;
+    const auto rules_sent = [&](uint64_t at) { int n = 0; for (const auto& f : s.due(at)) if (f.value("t", "") == "msg" && f["d"].value("kind", "") == "mu-rules-x") ++n; return n; };
+    CHECK(!s.set_rules_x(x));
+    CHECK(rules_sent(now) == 0 && s.can_start() == StartBlock::MatchActive);
+    json open = held; open.erase("setup"); open["rev"] = 6;
+    s.receive(open);
+    CHECK(rules_sent(now + 100) == 1 && s.can_start() == StartBlock::RulesSync);   // now the friend's word
+    s.receive({{"t", "msg"}, {"from", "cb"}, {"d", {{"kind", "mu-rules-x-ack"}, {"v", 1}, {"id", "b"}, {"rev", 1}}}});
+    CHECK(s.can_start() == StartBlock::None);
+  }
+  {   // 12-22: the player's game closed mid-match and they are back (YouGame gives the same ids): of two players it is over,
+      // also while the room still holds the other's seat
+    Session s(opts("c", false));
+    json frozen = {{"mode", "ffa"}, {"seed", 5}, {"seats", {{{"seat", 0}, {"port", 0}, {"kind", "human"}, {"id", "a"}, {"name", "a"}, {"char", 2}, {"color", 0}, {"team", 0}},
+                                         {{"seat", 1}, {"port", 1}, {"kind", "human"}, {"id", "c"}, {"name", "c"}, {"char", 2}, {"color", 0}, {"team", 0}}}},
+                   {"rules", {{"teams", false}, {"friendlyFire", false}, {"mode", "stock"}, {"stocks", 4}, {"minutes", 8}, {"pause", false}}}, {"stage", 28}};
+    json held = state(4, 0, {seat_human(0, "a", true), seat_human(1, "c", true), seat_open(2), seat_open(3)});
+    held["rev"] = 5; held["setup"] = frozen;
+    s.set_room_participants(json::array({{{"connectionId", "ca"}, {"id", "a"}, {"localIndex", 0}}, {{"connectionId", "cc"}, {"id", "c"}, {"localIndex", 0}}}));
+    s.receive(held);
+    CHECK(s.has_setup() && s.setup_unplayed());
+    s.call_off_unplayed("m-live");
+    CHECK(!s.has_setup() && s.calling_off());
+  }
+  {   // 12-22: the player's game closed mid-match and they are back (YouGame gives the same ids): a third player may play on
+    Session s(opts("c", false));
+    json frozen = {{"mode", "ffa"}, {"seed", 5}, {"seats", {{{"seat", 0}, {"port", 0}, {"kind", "human"}, {"id", "a"}, {"name", "a"}, {"char", 2}, {"color", 0}, {"team", 0}},
+                                         {{"seat", 1}, {"port", 1}, {"kind", "human"}, {"id", "c"}, {"name", "c"}, {"char", 2}, {"color", 0}, {"team", 0}},
+                                         {{"seat", 2}, {"port", 2}, {"kind", "human"}, {"id", "d"}, {"name", "d"}, {"char", 2}, {"color", 0}, {"team", 0}}}},
+                   {"rules", {{"teams", false}, {"friendlyFire", false}, {"mode", "stock"}, {"stocks", 4}, {"minutes", 8}, {"pause", false}}}, {"stage", 28}};
+    json held = state(4, 0, {seat_human(0, "a", true), seat_human(1, "c", true), seat_open(2), seat_open(3)});
+    held["rev"] = 5; held["setup"] = frozen;
+    s.set_room_participants(json::array({{{"connectionId", "ca"}, {"id", "a"}, {"localIndex", 0}}, {{"connectionId", "cc"}, {"id", "c"}, {"localIndex", 0}}}));
+    s.receive(held);
+    CHECK(s.has_setup() && !s.setup_unplayed());
+    s.call_off_unplayed("m-live");
+    CHECK(s.has_setup() && !s.calling_off());
   }
   // ---- the call-off survives a host who moves before frame 1, and a re-joined socket ----
   {

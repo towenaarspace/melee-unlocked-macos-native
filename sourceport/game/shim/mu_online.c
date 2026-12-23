@@ -1982,7 +1982,7 @@ int mu_online_harness(void)
 }
 #endif
 
-void mu_online_start_melee(StartMeleeData* data)
+static void online_start_melee(StartMeleeData* data)
 {
     unsigned int size = 0;
     HSD_GObj* gobj;
@@ -2102,6 +2102,13 @@ void mu_online_start_melee(StartMeleeData* data)
         u8 status = (u8) (online_game_index + 19);
         command(CMD_REPORT_MATCH_STATUS, &status, 1, mu_online.match_state, NULL);
     }
+}
+
+void mu_online_start_melee(StartMeleeData* data)
+{
+    extern void mu_match_drop_unknown_fighters(StartMeleeData* data);
+    online_start_melee(data);
+    mu_match_drop_unknown_fighters(data);
 }
 
 /* FN_TX_FIND_MATCH (HandleInputsOnCSS): a new search starts the game index over. */

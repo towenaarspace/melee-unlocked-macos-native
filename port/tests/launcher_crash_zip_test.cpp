@@ -231,6 +231,22 @@ int main() {
     std::remove((game + "/melee_port.prev.log").c_str());
   }
   {
+    // Send logs: a crash of another version than the session's log is an old one and stays out (12-22).
+    const auto has_crash = [&] {
+      const auto sent = names(launcher::crash::collect_logs(game, launcher_dir, {}, true));
+      return std::count(sent.begin(), sent.end(), std::string("melee_port_crash.txt")) == 1;
+    };
+    put(game + "/melee_port.log", text("Melee Unlocked 1.1.4, melee_source.exe\n"));
+    put(game + "/melee_port_crash.txt", text("FATAL: the game stopped itself (abort), version 0.9.113\n"));
+    CHECK(!has_crash());
+    put(game + "/melee_port_crash.txt", text("FATAL: the game stopped itself (abort), version 1.1.4\n"));
+    CHECK(has_crash());
+    put(game + "/melee_port_crash.txt", text("FATAL: no version named\n"));
+    CHECK(has_crash());
+    put(game + "/melee_port_crash.txt", error);
+    put(game + "/melee_port.log", log);
+  }
+  {
     // Send logs: when neither of the two newest sessions played online, the newest older one that did
     // travels too (a ranked report sent after two Training sessions, 11-22); an offline one never does.
     put(game + "/melee_port.prev.log", text("scene: major 1C minor 02 (frame 94)\n"));

@@ -119,6 +119,7 @@ class Session {
       local_hover_sent_ = local_hover_; local_hover_has_sent_ = true;
       local_hover_pending_ = false; local_hover_sent_at_ = now;
     }
+    if (rules_x_want_ok_ && is_host() && lobby_open() && !rules_x_frozen_ok_) set_rules_x(rules_x_want_);
     // The host's items and damage go before anything queued with them (a Start right after a change), and
     // again every few seconds so a player who joins later has them before the next Start.
     if (!doubles() && is_host() && rules_x_mine_ok_ && lobby_open() && (rules_x_sent_at_ == 0 || now >= rules_x_sent_at_ + kRulesXMs)) {
@@ -148,7 +149,7 @@ class Session {
     host_connection_ = connection;
     rules_x_ok_ = false;
     rules_x_revision_ = 0;
-    rules_x_mine_ok_ = false;
+    rules_x_mine_ok_ = rules_x_want_ok_ = false;
     rules_x_acks_.clear();
     rules_x_frozen_ok_ = false;
     rules_x_from_.clear();
@@ -324,7 +325,11 @@ class Session {
   struct RoomParticipant { std::string connection, id; };
   static bool rules_x_valid(const RulesX& x) { return mu_lobby_rules_x_ok(x.data()); }
   bool set_rules_x(const RulesX& x) {
-    if (doubles() || !is_host() || !lobby_open() || rules_x_frozen_ok_ || !rules_x_valid(x)) return false;
+    if (doubles() || !is_host() || !rules_x_valid(x)) return false;
+    // A match still on in the room (also a leftover one being ended): kept, and set when the lobby is open again (due).
+    // The select says each setting once; one refused here was lost, and Start waited on RulesSync for good (12-22).
+    rules_x_want_ok_ = !lobby_open() || rules_x_frozen_ok_;
+    if (rules_x_want_ok_) { rules_x_want_ = x; return false; }
     if (rules_x_mine_ok_ && x == rules_x_mine_) return true;
     rules_x_mine_ = x;
     rules_x_mine_ok_ = true;
@@ -659,12 +664,21 @@ class Session {
   // room holding it, and every later join failed as "a match this game can't play"). Never one being played.
   bool setup_unplayed() const {
     if (!has_setup_ || began_ || !setup_.match_id.empty()) return false;
+    int humans = 0;
+    bool mine = false, others = false;
     for (const auto& seat : setup_.seats) {
       if (seat.kind != Kind::Human || seat.local_index != 0) continue;
+      ++humans;
+      // YouGame gives a player the same ids each time: this player back in the room is not the match still played (12-22,
+      // a game closed mid-match, then the room opened again: "a match this game can't play").
+      if ((!seat.id.empty() && seat.id == opt_.me) || (!seat.connection_id.empty() && seat.connection_id == opt_.connection_id)) { mine = true; continue; }
       for (const auto& p : room_participants_)
-        if ((!seat.connection_id.empty() && p.connection == seat.connection_id) || (!seat.id.empty() && p.id == seat.id && p.connection != opt_.connection_id)) return false;
+        if (p.connection != opt_.connection_id &&
+            ((!seat.connection_id.empty() && p.connection == seat.connection_id) || (!seat.id.empty() && p.id == seat.id))) others = true;
     }
-    return true;
+    // Found on arriving, with this player in it: they cannot be playing it, so a match of two is over, also while the
+    // room still holds the other's seat. (With three or more the others may play on.)
+    return !others || (mine && humans <= 2 && arrived_in_setup_);
   }
   // Calls that setup off by the room's own match id (the room's messages carry it): the host now, a guest once it is
   // the host; until the room's state drops it, the setup is stale and never planned.
@@ -800,7 +814,9 @@ class Session {
       if (now_seat != before) { hover_has_sent_ = false; }
       send_hello(now_seat);
     }
+    if (!state_seen_) { state_seen_ = true; arrived_in_setup_ = !state_.setup.is_null(); }
     if (state_.setup.is_null()) {
+      arrived_in_setup_ = false;
       stale_frozen_ = false;
       next_setup_ = Setup{};
       pending_call_off_.clear(); pending_frozen_ = json(); call_off_sent_ = false;   // the room let it go
@@ -981,6 +997,8 @@ class Session {
   std::vector<RoomParticipant> room_participants_;
   RulesX rules_x_{}, rules_x_mine_{};
   RulesX rules_x_frozen_{};
+  RulesX rules_x_want_{};
+  bool rules_x_want_ok_ = false;
   bool rules_x_ok_ = false, rules_x_mine_ok_ = false, rules_x_frozen_ok_ = false;
   int64_t rules_x_revision_ = 0, rules_x_frozen_revision_ = 0;
   std::map<std::string, RulesXAck> rules_x_acks_;
@@ -1009,6 +1027,7 @@ class Session {
   // a setup that never began, until a state without a setup: its matchId, its frozen setup as the state
   // showed it (null: not seen yet), and whether this player's end-session went out
   std::string pending_call_off_;
+  bool state_seen_ = false, arrived_in_setup_ = false;   // the first state already held a setup
   json pending_frozen_;
   bool call_off_sent_ = false;
   std::string refused_;   // the setup this guest refused (refuse_setup), sent once

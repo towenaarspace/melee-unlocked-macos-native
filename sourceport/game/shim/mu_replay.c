@@ -301,6 +301,33 @@ static void convert_rules(StartMeleeRules* r, const u8* g)
     r->x58 = NULL;
 }
 
+/* A player whose character this game has no data for: reading its tables would run off their start. */
+static int fighter_unknown(const PlayerInitData* p)
+{
+    return p->slot_type != Gm_PKind_NA &&
+           (p->ckind < 0 || p->ckind == ChKind_None ||
+            (p->ckind > ChKind_None
+#ifdef MU_AKANEIA_FIGHTERS
+             && !MU_AK_CKIND(p->ckind)
+#endif
+                 ));
+}
+
+/* Every match, just before its fighters are made (mu_online_start_melee, offline too): such a player's port plays
+ * empty. It stopped the game in ftData_8008572C with character -1 (1.0.69 in a replay, 1.0.99 outside one). */
+void mu_match_drop_unknown_fighters(StartMeleeData* data)
+{
+    int i;
+    for (i = 0; i < 6; i++) {
+        PlayerInitData* p = &data->players[i];
+        if (fighter_unknown(p)) {
+            logf_("match: port %d has no fighter this game knows (id %d): that port is left empty", i + 1, (int) p->ckind);
+            p->slot_type = Gm_PKind_NA;
+            p->ckind = ChKind_None;
+        }
+    }
+}
+
 static void convert_player(PlayerInitData* p, const u8* g)
 {
     p->ckind = (s8) g[0];
@@ -341,13 +368,7 @@ static void convert_player(PlayerInitData* p, const u8* g)
     /* A fighter this game has no data for (a replay from another mod's disc, a missing Akaneia slot): its slot
      * plays empty instead of reading past the fighter tables (1.0.69 crash in ftData_8008572C, replay on stage 32
      * with kind -1; owner 12-07 "my replays are still crashing"). The replay may then not follow the original. */
-    if (p->slot_type != Gm_PKind_NA &&
-        (p->ckind < 0 || p->ckind == ChKind_None ||
-         (p->ckind > ChKind_None
-#ifdef MU_AKANEIA_FIGHTERS
-          && !MU_AK_CKIND(p->ckind)
-#endif
-          ))) {
+    if (fighter_unknown(p)) {
         logf_("replay: port %d plays a fighter this game does not have (id %d): that port is left empty",
               p->slot + 1, (int) (s8) g[0]);
         p->slot_type = Gm_PKind_NA;

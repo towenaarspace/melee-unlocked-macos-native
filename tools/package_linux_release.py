@@ -374,7 +374,8 @@ def main():
         if marker not in binary.read_bytes():
             raise SystemExit(f'{binary} has no Stage Builder support ({marker.decode()!r} missing)')
     kit = args.stagebuilder_kit
-    for need in ('base_battlefield.overlay.dat', 'base_finaldestination.overlay.dat', 'VERSION', 'LICENSE.md'):
+    hosts = ('battlefield', 'finaldestination')
+    for need in tuple(f'base_{h}.overlay.dat' for h in hosts) + ('VERSION', 'LICENSE.md'):
         if not (kit / need).is_file():
             raise SystemExit(f'missing {kit / need} (run tools/build_stagebuilder_kit.py first)')
     module = (ROOT / 'sourceport/game/mexstages/stagebuilder/UPSTREAM').read_text().strip()

@@ -64,36 +64,58 @@ void paint_sidebar(Paint& c, const State& s, double sw, bool compact, const QIma
   p.fillRect(QRectF(sw - 1, 0, 1, c.H), P.soft_shell);
   melee_text::draw(p, QStringLiteral("Melee Unlocked"), 22, 17, 25, QColor(242, 242, 242));
 
+  // Windows sidebar(): the pages, then Leaderboard and Friends, then the lobby Beta and Opponent stages under
+  // them. A short window packs the rows closer (the account card and the tools keep their room at the bottom).
+  const double start = c.H < 530 ? 43 : 52.5;
+  const double switches_h = (s.beta_switch ? 42 : 0) + 56;
+  const double step = std::max(26.0, std::min(40.0, (c.H - 94 - start - switches_h - 10) / 9.6));
   static const Icon icons[6] = {I_PLAY, I_EYE, I_RULES, I_FILM, I_MODS, I_BUILD};
   static const char* names[6] = {"Play", "Spectate", "Game", "Replays", "Mods", "Build"};
+  auto selected_box = [&](double y, double h) {
+    fill_box(p, 12, y, 191 + o, h, 7, P.raised);
+    melee_text::frame(p, QRectF(12, y, 191 + o, h), P.raised, P.raised, P.accent);
+  };
   for (int i = 0; i < 6; ++i) {
-    const double y = 52.5 + 40 * i;
-    const QRectF r(12, y, 191 + o, 40);
+    const double y = start + step * i;
+    const QRectF r(12, y, 191 + o, step);
     const bool sel = i == s.nav;
-    if (sel) {
-      fill_box(p, 12, y, 191 + o, 40, 7, P.raised);
-      melee_text::frame(p, r, P.raised, P.raised, P.accent);
-    } else if (c.hot(A_NAV, i)) {
-      fill_box(p, 12, y, 191 + o, 40, 7, P.raised);
-    }
+    if (sel) selected_box(y, step);
+    else if (c.hot(A_NAV, i)) fill_box(p, 12, y, 191 + o, step, 7, P.raised);
     c.hit(r, A_NAV, i);
-    icon(p, icons[i], 24, y + 10, 20, sel ? QColor(Qt::white) : P.text2);
-    melee_text::draw(p, QString::fromLatin1(names[i]), 56, y + 11.8, 21, sel ? QColor(Qt::white) : QColor(201, 201, 201), 120 + o);
+    icon(p, icons[i], 24, y + step / 2 - 10, 20, sel ? QColor(Qt::white) : P.text2);
+    melee_text::draw(p, QString::fromLatin1(names[i]), 56, y + step / 2 - 8.2, 21, sel ? QColor(Qt::white) : QColor(201, 201, 201), 120 + o);
+    if (i == 1 && s.lobby.known && !s.lobby.live.empty())
+      tx(p, QString::number(s.lobby.live.size()), 150 + o, y + step / 2 - 8, font(Face::F12), P.dim, 41, Qt::AlignRight);
   }
+  // Leaderboard (its own page here; Windows opens it in the settings hub) and Friends (the rail's Friends list).
+  const double tools_y = start + step * 6 + 10, row = step * .9;
+  static const char* links[2] = {"Leaderboard", "Friends"};
+  static const int link_acts[2] = {kToolLeaderboard, kToolFriends};
+  static const Icon link_icons[2] = {I_PERSON, I_FRIEND};
+  for (int i = 0; i < 2; ++i) {
+    const double y = tools_y + row * i;
+    const bool sel = i == 0 && s.nav == 6;
+    if (sel) selected_box(y, row);
+    else if (c.hot(A_TOOL, link_acts[i])) fill_box(p, 12, y, 191 + o, row, 7, P.raised);
+    icon(p, link_icons[i], 24, y + row / 2 - 9, 17, sel ? QColor(Qt::white) : P.text2);
+    melee_text::draw(p, QString::fromLatin1(links[i]), 56, y + row / 2 - 8, 18, sel ? QColor(Qt::white) : P.text, 140 + o);
+    c.hit(QRectF(12, y, 191 + o, row), A_TOOL, link_acts[i]);
+  }
+  const double switches_y = tools_y + row * 2 + 10;
   double beta_h = 0;
   if (s.beta_switch) {
-    frame_button(c, 12, 52.5 + 40 * 6 + 8, 191 + o, 34, s.beta ? QStringLiteral("Leave the Beta") : QStringLiteral("Try the Beta lobby"), 16, A_BETA);
+    frame_button(c, 12, switches_y, 191 + o, 34, s.beta ? QStringLiteral("Leave the lobby Beta") : QStringLiteral("Try the lobby Beta"), 16, A_BETA);
     beta_h = 34 + 8;
   }
   // Stage Builder: "Opponent stages", right under the Beta button and drawn the same way (Windows: launcher_skin.cpp).
-  frame_button(c, 12, 52.5 + 40 * 6 + 8 + beta_h, 191 + o, 34,
+  frame_button(c, 12, switches_y + beta_h, 191 + o, 34,
                s.sb_downloads ? QStringLiteral("Opponent stages: On") : QStringLiteral("Opponent stages: Off"), 16, A_SB_DOWNLOADS);
   beta_h += 34 + 8;
 
   const double my = c.H - 88.5;   // your card
   // Bailey (or the player's picture) above the card, centred, never past her own pixels.
   if (!art.isNull()) {
-    const double top = 302.5 + beta_h, bottom = my - 10, bw = 175 + o, bh = bottom - 14 - top;
+    const double top = switches_y + beta_h, bottom = my - 10, bw = 175 + o, bh = bottom - 14 - top;
     if (bh >= 56) {
       const double native = art.devicePixelRatio();
       // owner 12-18 ("make Bailey smaller"): at most 150 tall and 130 wide, still never past her own pixels

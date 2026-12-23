@@ -35,6 +35,7 @@ class ChatWindows : public QObject {
     QToolButton* close = nullptr;
     QTextBrowser* view = nullptr;
     QLineEdit* edit = nullptr;
+    QToolButton* pick = nullptr;   // the emoji and fighter picker
     QString shown;   // the HTML last set, so it is set again only when it changes
   };
   Box& box_for(const core::yglobby::DmChat& chat);

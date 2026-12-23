@@ -1,4 +1,4 @@
-/* The in-game editor's base stage, made by the game itself (this fork only): the release's overlay file
+/* The in-game editor's base stage, made by the game itself: the release's overlay file
  * (StageBuilder/base_<host>.overlay.dat, melee-stagebuilder `hsdtool base-overlay`: everything the base stage adds,
  * baked into a stand-in host, no game data) joined onto the player's own retail stage file. The result is the same
  * stage `hsdtool bake <retail> <base plan>` makes, with the retail data the bake drops left in place, unreferenced:
@@ -9,6 +9,11 @@
  *     animations (Bake.StripLeftovers);
  *   - the general points get the overlay's spawns, respawns, camera and blast zone; item spawns go (Bake.Points);
  *   - coll_data is the overlay's; the sb_behaviours and sb_stage_<host> roots are added.
+ *
+ * A version 2 overlay (a backdrop host: Dream Land, Yoshi's Story, Fountain of Dreams) also names the host's
+ * backdrop groups, which are kept as they are but for the joints it lists (platform parts sharing a group with the
+ * backdrop), which lose their meshes; and every group it does not replace loses its collision links, which name
+ * the host's own collision groups (Bake.StripLeftovers).
  *
  * An HSD archive is a data block, a table of the data offsets that hold pointers (relocations), and named roots.
  * The join appends the overlay's data block after the retail one (its pointers shifted), keeps one bit per data word
@@ -269,16 +274,40 @@ int sb_base_merge(const unsigned char* retail, unsigned int retail_size, const u
         FAIL("the base overlay file is damaged");
     }
     const u8_t* ib = v.b + 0x20 + info;
-    const u32_t groups = be32(ib + 8), movers = be32(ib + 12), nrep = be32(ib + 16);
-    if (be32(ib) != 0x5342424Fu || be32(ib + 4) != 1u || groups == 0 || groups > 64 || movers >= groups ||
-        nrep == 0 || nrep > 16 || (v.data - info - 20) / 4 < nrep)
+    const u32_t version = be32(ib + 4), groups = be32(ib + 8), movers = be32(ib + 12), nrep = be32(ib + 16);
+    if (be32(ib) != 0x5342424Fu || (version != 1u && version != 2u) || groups == 0 || groups > 64 ||
+        movers >= groups || nrep == 0 || nrep > 16 || (v.data - info - 20) / 4 < nrep)
     {
         FAIL("the base overlay file is from another Stage Builder version");
     }
-    u32_t replaced[16];
+    u32_t replaced[16], kept[16], nkeep = 0, nstrip = 0;
+    const u8_t* strip_at = 0; /* (group, joint) pairs, version 2 */
     for (u32_t k = 0; k < nrep; k++) {
         replaced[k] = be32(ib + 20 + 4 * k);
         if (replaced[k] >= groups) {
+            FAIL("the base overlay file is damaged");
+        }
+    }
+    if (version == 2u) {
+        if ((v.data - info - 20) / 4 < nrep + 1u) {
+            FAIL("the base overlay file is damaged");
+        }
+        nkeep = be32(ib + 20 + 4 * nrep);
+        if (nkeep > 16 || (v.data - info - 20) / 4 < nrep + 1u + nkeep) {
+            FAIL("the base overlay file is damaged");
+        }
+        for (u32_t k = 0; k < nkeep; k++) {
+            kept[k] = be32(ib + 24 + 4 * nrep + 4 * k);
+            if (kept[k] >= groups) {
+                FAIL("the base overlay file is damaged");
+            }
+        }
+        if ((v.data - info - 20) / 4 < nrep + 2u + nkeep) {
+            FAIL("the base overlay file is damaged");
+        }
+        strip_at = ib + 28 + 4 * nrep + 4 * nkeep;
+        nstrip = be32(strip_at - 4);
+        if (nstrip > 256 || (v.data - info - 20) / 4 - (nrep + 2u + nkeep) < 2u * nstrip) {
             FAIL("the base overlay file is damaged");
         }
     }
@@ -354,6 +383,28 @@ int sb_base_merge(const unsigned char* retail, unsigned int retail_size, const u
         } else { /* Bake.StripLeftovers */
             const u32_t root = get_ptr(&o, to);
             if (root == SB_NULLP) {
+                continue;
+            }
+            int keep = 0;
+            for (u32_t k = 0; k < nkeep; k++) {
+                keep |= kept[k] == i;
+            }
+            if (version == 2u) { /* the host's collision groups are gone */
+                set_ptr(&o, to + 0x20, SB_NULLP);
+                put32(o.d + to + 0x24, 0);
+            }
+            if (keep) {
+                if (walk(&o, root, 0, SB_NULLP, SB_NULLP, 0) == SB_NULLP) {
+                    FAIL("the host stage file's map groups are damaged");
+                }
+                for (u32_t k = 0; k < nstrip; k++) {
+                    if (be32(strip_at + 8 * k) == i) {
+                        const u32_t joint = walk(&o, root, 0, be32(strip_at + 8 * k + 4), SB_NULLP, 0);
+                        if (joint != SB_NULLP) {
+                            strip_joint(&o, joint);
+                        }
+                    }
+                }
                 continue;
             }
             if (walk(&o, root, 0, SB_NULLP, SB_NULLP, 0) == SB_NULLP) {

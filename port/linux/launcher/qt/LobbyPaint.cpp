@@ -3,6 +3,7 @@
 // places where these pages leave room for them.
 // SPDX-License-Identifier: GPL-2.0-or-later
 #include "LobbyPaint.h"
+#include "ChatText.h"
 #include "MeleeText.h"
 #include "Theme.h"
 #include "pages/ReplaysPage.h"
@@ -248,8 +249,9 @@ void paint_play_lobby(Paint& c, const State& s, double bottom, QRectF* code_box,
     fill_box(p, x, 37, w, 18, 9, P.raised);
     tx(p, QStringLiteral("Preview"), x + 7, 38.5, font(Face::F11b), kAmber);
   }
-  // The queues and your rank.
-  fill_box(p, 244, 80, 720, 130, 10, P.raised);
+  // The queues and your rank: the card and the list below it follow the page's right edge (c.R).
+  const double dx = c.R - 964;
+  fill_box(p, 244, 80, 720 + dx, 130, 10, P.raised);
   const QString qn[3] = {QStringLiteral("Play unranked"), QStringLiteral("Play ranked"), QStringLiteral("Play 2v2")};
   for (int i = 0; i < 3; ++i) {
     const double y = 92 + 37 * i;
@@ -277,7 +279,7 @@ void paint_play_lobby(Paint& c, const State& s, double bottom, QRectF* code_box,
     const bool spark = big && d.me_history.size() >= 2;
     const double tw = std::max({140.0, text_width(f15, l1), text_width(f12, l3)});
     const double h = big ? (spark ? 101.5 : 72) : 40, top = 80 + (130 - std::max(76.0, h)) / 2 + std::max(0.0, (76 - h) / 2);
-    const double bx = 944 - tw - 16 - 76, by = 80 + (130 - 76) / 2.0;
+    const double bx = 944 + dx - tw - 16 - 76, by = 80 + (130 - 76) / 2.0;
     tier_badge(p, t, bx, by, 76);
     const double x = bx + 92;
     tx(p, l1, x, top, f15, c1);
@@ -305,10 +307,10 @@ void paint_play_lobby(Paint& c, const State& s, double bottom, QRectF* code_box,
   if (s.beta) { paint_beta_split(c, s, bottom, code_box, chat_box); return; }   // the lobby beta: rooms beside the chat
   // Public rooms.
   const double rt = 226, rb = bottom - 50;
-  line_box(p, 244, rt, 720, rb - rt, 10, P.line_strong);
+  line_box(p, 244, rt, 720 + dx, rb - rt, 10, P.line_strong);
   mt(p, QStringLiteral("Public rooms"), 261, 247, 23, Qt::white);
   const QString room_label = QStringLiteral("Create room");
-  const double cw = mw(room_label, 20) + 32, cx = 947 - cw;
+  const double cw = mw(room_label, 20) + 32, cx = 947 + dx - cw;
   frame_button(c, cx, 239, cw, 34, room_label, 20, A_CREATE);
   const double kx = cx - 10 - 200;
   line_box(p, kx, 239, 200, 34, 7, P.line_strong);
@@ -324,24 +326,24 @@ void paint_play_lobby(Paint& c, const State& s, double bottom, QRectF* code_box,
     tx(p, QStringLiteral("Standard"), sx, 247.5, f13, P.text2);
     icon(p, I_RULES, sx - 5 - 17, 247.5, 17, P.text2);
   }
-  hline(p, 245, 285, 718, P.soft_page);
+  hline(p, 245, 285, 718 + dx, P.soft_page);
   double y = 286;
   if (!d.known || d.rooms.empty()) {
     tx_wrap(p, d.known ? QStringLiteral("No public rooms right now. Create one!") : lobby_status("public rooms"),
-            QRectF(264, y + 30, 680, 60), f13, P.dim);
+            QRectF(264, y + 30, 680 + dx, 60), f13, P.dim);
     return;
   }
   const int skip = std::clamp(s.list_skip, 0, std::max(0, int(d.rooms.size()) - 1));
   for (int i = skip; i < int(d.rooms.size()); ++i) {
     const auto& r = d.rooms[size_t(i)];
     if (y + 54 > rb - 2) break;
-    if (i > skip) hline(p, 245, y - 1, 718, P.soft_page);
+    if (i > skip) hline(p, 245, y - 1, 718 + dx, P.soft_page);
     double ix = 261;
     for (int m : r.members) { if (ix > 340) break; avatar(p, m, ix, y + 15.5, 22); ix += 24; }
     if (r.members.empty())
       for (int k = 0; k < std::max(1, r.players) && ix <= 340; ++k, ix += 24)
         avatar(p, -1, ix, y + 15.5, 22, k == 0 ? bare(r.host.empty() ? r.name : r.host) : QString());
-    draw_literal(p, bare(r.name), 365, y + 10.8, 19, QColor(240, 240, 240), 380);
+    draw_literal(p, bare(r.name), 365, y + 10.8, 19, QColor(240, 240, 240), 380 + dx);
     double sx = 365;
     const double sy = y + 29.6;
     sx += tx(p, r.host.empty() ? q(r.code) : bare(r.host), sx, sy, f12, P.dim);
@@ -354,19 +356,19 @@ void paint_play_lobby(Paint& c, const State& s, double bottom, QRectF* code_box,
     if (!r.rules.empty()) {
       sx += tx(p, kDot, sx, sy, f12, P.dim);
       icon(p, I_RULES, sx, sy + 2, 11, P.dim);
-      tx(p, QStringLiteral(" ") + q(r.rules), sx + 11, sy, f12, P.dim, std::max(1.0, 740 - sx - 11));
+      tx(p, QStringLiteral(" ") + q(r.rules), sx + 11, sy, f12, P.dim, std::max(1.0, 740 + dx - sx - 11));
     }
-    tx(p, QStringLiteral("%1/%2").arg(r.players).arg(r.size), 759, y + 18, f13, P.text2, 32, Qt::AlignRight);
-    tx(p, r.in_game ? QStringLiteral("In game") : QStringLiteral("Waiting"), 803, y + 18, f13, r.in_game ? kAmber : kOk);
+    tx(p, QStringLiteral("%1/%2").arg(r.players).arg(r.size), 759 + dx, y + 18, f13, P.text2, 32, Qt::AlignRight);
+    tx(p, r.in_game ? QStringLiteral("In game") : QStringLiteral("Waiting"), 803 + dx, y + 18, f13, r.in_game ? kAmber : kOk);
 #ifdef __APPLE__
-    if (!r.supported) tx(p, QStringLiteral("Unsupported"), 876, y + 18, f12, P.dim, 78, Qt::AlignHCenter);
+    if (!r.supported) tx(p, QStringLiteral("Unsupported"), 876 + dx, y + 18, f12, P.dim, 78, Qt::AlignHCenter);
     else
 #endif
-    if (r.in_game) outline_button(c, 883, y + 11.5, 64, 30, QStringLiteral("Watch"), false, true, A_ROOM, i);
+    if (r.in_game) outline_button(c, 883 + dx, y + 11.5, 64, 30, QStringLiteral("Watch"), false, true, A_ROOM, i);
     else if (r.players >= r.size) {
-      line_box(p, 883, y + 11.5, 64, 30, 6, P.line_strong);
-      tx(p, QStringLiteral("Full"), 883, y + 18, f13, P.dim, 64, Qt::AlignHCenter);
-    } else outline_button(c, 883, y + 11.5, 64, 30, QStringLiteral("Join"), true, false, A_ROOM, i);
+      line_box(p, 883 + dx, y + 11.5, 64, 30, 6, P.line_strong);
+      tx(p, QStringLiteral("Full"), 883 + dx, y + 18, f13, P.dim, 64, Qt::AlignHCenter);
+    } else outline_button(c, 883 + dx, y + 11.5, 64, 30, QStringLiteral("Join"), true, false, A_ROOM, i);
     y += 54;
   }
 }
@@ -377,6 +379,7 @@ void paint_spectate(Paint& c, const State& s, double bottom) {
   const auto& P = pal();
   const Data& d = s.lobby;
   const QFont f12 = font(Face::F12), f13 = font(Face::F13);
+  const double dx = c.R - 964;   // the page's right edge past the 1264 px window's
   if (!d.live.empty()) {
     const double tx0 = 244 + mw(QStringLiteral("Spectate"), 46) + 14;
 #ifdef __APPLE__
@@ -391,19 +394,19 @@ void paint_spectate(Paint& c, const State& s, double bottom) {
   }
   if (!d.known || d.live.empty()) {
     tx_wrap(p, d.known ? QStringLiteral("No friends' matches are available to watch right now.") : lobby_status("matches being played"),
-            QRectF(264, 140, 680, 60), f13, P.dim);
+            QRectF(264, 140, 680 + dx, 60), f13, P.dim);
     return;
   }
   const auto& top = d.live.front();
-  fill_box(p, 244, 80, 720, 164, 10, P.raised);
+  fill_box(p, 244, 80, 720 + dx, 164, 10, P.raised);
   fill_box(p, 266, 98, 47, 20, 9, QColor(0x5A, 0x1F, 0x26));
   tx(p, QStringLiteral("● Live"), 274, 100, f12, QColor(0xFF, 0x8F, 0x8F));
-  tx(p, q(top.what) + (top.game.empty() ? QString() : kDot + q(top.game)), 323.1, 100, f12, P.dim, 500);
+  tx(p, q(top.what) + (top.game.empty() ? QString() : kDot + q(top.game)), 323.1, 100, f12, P.dim, 500 + dx);
   if (top.viewers >= 0) {
     const QString n = QString::number(top.viewers);
     const double nw = text_width(f13, n);
-    tx(p, n, 942 - nw, 99.5, f13, P.text2);
-    icon(p, I_EYE, 942 - nw - 5 - 15, 100.5, 15, P.text2);
+    tx(p, n, 942 + dx - nw, 99.5, f13, P.text2);
+    icon(p, I_EYE, 942 + dx - nw - 5 - 15, 100.5, 15, P.text2);
   }
   {
     auto side_w = [&](const std::vector<core::yglobby::Side>& v) {
@@ -430,7 +433,7 @@ void paint_spectate(Paint& c, const State& s, double bottom) {
       team(top.b, 640);
     } else {
 #endif
-    double x = 604 - total / 2;
+    double x = 604 + dx / 2 - total / 2;
     const double cy = 156;
     for (const auto& x2 : top.a) { avatar(p, x2.main, x, cy - 26, 52); x += 60; draw_literal(p, bare(x2.name), x, cy - 8.2, 21, Qt::white); x += literal_width(bare(x2.name), 21) + 8; }
     if (two) { x += 18; mt(p, QStringLiteral("vs"), x, cy - 10.1, 26, P.dim); x += vsw + 26; }
@@ -439,33 +442,33 @@ void paint_spectate(Paint& c, const State& s, double bottom) {
     }
 #endif
   }
-  frame_button(c, 494, 194, 220, 32, QStringLiteral("Watch"), 21, A_WATCH_LIVE, 0);
+  frame_button(c, 494 + dx / 2, 194, 220, 32, QStringLiteral("Watch"), 21, A_WATCH_LIVE, 0);
   if (d.live.size() == 1) return;
   const double lt = 260, lb = bottom - 50;
-  line_box(p, 244, lt, 720, lb - lt, 10, P.line_strong);
+  line_box(p, 244, lt, 720 + dx, lb - lt, 10, P.line_strong);
   mt(p, QStringLiteral("Live now"), 261, 273, 23, Qt::white);
-  hline(p, 245, 302.9, 718, P.soft_page);
+  hline(p, 245, 302.9, 718 + dx, P.soft_page);
   double y = 303.9;
   const int skip = std::clamp(s.list_skip, 0, std::max(0, int(d.live.size()) - 2));
   for (int i = 1 + skip; i < int(d.live.size()); ++i) {
     const auto& m = d.live[size_t(i)];
     if (y + 54 > lb - 2) break;
-    if (i > 1 + skip) hline(p, 245, y - 1, 718, P.soft_page);
+    if (i > 1 + skip) hline(p, 245, y - 1, 718 + dx, P.soft_page);
     double x = 261;
     auto side = [&](const std::vector<core::yglobby::Side>& v) {
       for (const auto& x2 : v) {
-        if (x > 600) return;
+        if (x > 600 + dx) return;
         avatar(p, x2.main, x, y + 15, 24, bare(x2.name));
-        draw_literal(p, bare(x2.name), x + 30, y + 19.1, 19, QColor(240, 240, 240), std::min(140.0, 630 - x));
+        draw_literal(p, bare(x2.name), x + 30, y + 19.1, 19, QColor(240, 240, 240), std::min(140.0, 630 + dx - x));
         x += 30 + std::min(140.0, literal_width(bare(x2.name), 19)) + 10;
       }
     };
     side(m.a);
     if (!m.a.empty() && !m.b.empty()) x += tx(p, QStringLiteral("vs"), x, y + 18.5, f12, P.dim) + 10;
     side(m.b);
-    tx(p, q(m.what) + (m.game.empty() ? QString() : kDot + q(m.game)), 645, y + 18.5, f12, P.dim, 170);
-    if (m.viewers >= 0) { icon(p, I_EYE, 827, y + 19.5, 14, P.text2); tx(p, QString::number(m.viewers), 846, y + 18, f13, P.text2); }
-    outline_button(c, 883, y + 11.5, 64, 30, QStringLiteral("Watch"), false, true, A_WATCH_LIVE, i);
+    tx(p, q(m.what) + (m.game.empty() ? QString() : kDot + q(m.game)), 645 + dx, y + 18.5, f12, P.dim, 170);
+    if (m.viewers >= 0) { icon(p, I_EYE, 827 + dx, y + 19.5, 14, P.text2); tx(p, QString::number(m.viewers), 846 + dx, y + 18, f13, P.text2); }
+    outline_button(c, 883 + dx, y + 11.5, 64, 30, QStringLiteral("Watch"), false, true, A_WATCH_LIVE, i);
     y += 54;
   }
 }
@@ -590,7 +593,7 @@ void paint_beta_split(Paint& c, const State& s, double bottom, QRectF* code_box,
   const double CL = RL + RW + 12, CW = c.W - kRail - 28 - CL;
   fill_box(p, RL + RW + 4, (rt + rb) / 2 - 22, 4, 44, 2, P.line_strong);
 #else
-  const double rt = 226, rb = bottom - 50, RL = 244, RW = 425, CL = RL + RW + 12, CW = 964 - CL;
+  const double rt = 226, rb = bottom - 50, RL = 244, RW = 425, CL = RL + RW + 12, CW = c.R - CL;   // the chat takes a wider window
 #endif
   // Public rooms
   line_box(p, RL, rt, RW, rb - rt, 10, P.line_strong);
@@ -687,45 +690,80 @@ void paint_beta_split(Paint& c, const State& s, double bottom, QRectF* code_box,
   }
   const auto& pc = s.chat;
   const double iy = rb - 8, line_h = 34;
-  fill_box(p, CL + 11, iy - line_h, CW - 22, line_h - 2, 7, P.page);
-  line_box(p, CL + 11, iy - line_h, CW - 22, line_h - 2, 7, P.line_strong);
+  fill_box(p, CL + 11, iy - line_h, CW - 22, line_h - 2, (line_h - 2) / 2, P.page);   // a rounded pill (Windows 12-12 look)
+  line_box(p, CL + 11, iy - line_h, CW - 22, line_h - 2, (line_h - 2) / 2, P.line_strong);
   if (pc.signed_in) {
     const double lw = tx(p, QStringLiteral("[All]"), CL + 21, iy - line_h + 8, f13b, P.text) + 8;
-    if (chat_box) *chat_box = QRectF(CL + 21 + lw, iy - line_h + 8, CW - 42 - lw, 17);
+    if (chat_box) *chat_box = QRectF(CL + 21 + lw, iy - line_h + 8, CW - 42 - lw - 28, 17);
+    // the emoji and fighter picker (launcher_skin_beta.inl picker_button)
+    const QRectF pick(CL + CW - 11 - 28, iy - line_h + 3, 24, 24);
+    if (c.hot(A_PICK)) fill_box(p, pick.x(), pick.y(), 24, 24, 12, P.raised);
+    p.save();
+    p.setFont(font_px(15, QFont::Normal));
+    p.setPen(P.dim);
+    p.drawText(pick, Qt::AlignCenter, QStringLiteral("\U0001F642"));
+    p.restore();
+    c.hit(pick, A_PICK);
+    c.pick_button = pick;
   } else {
     tx(p, QStringLiteral("Sign in to YouGame to chat with everyone."), CL + 21, iy - line_h + 8, f13, P.dim, CW - 42);
   }
   double bottom_y = iy - line_h - 6;
   if (!pc.note.empty()) { tx(p, q(pc.note), CL + 18, bottom_y - 18, f12, kAmber, CW - 36); bottom_y -= 22; }
   const double top = rt + 68, left = CL + 18, right = CL + CW - 18;
+  c.chat_area = QRectF(left, top, right - left, bottom_y - top);
   if (pc.lines.empty()) {
     tx_wrap(p, pc.loaded ? QStringLiteral("No messages yet. Say hi to everyone playing Melee Unlocked.") : QStringLiteral("Loading the chat..."),
             QRectF(left, top + 20, CW - 36, 120), f13, P.dim);
     return;
   }
+  // Newest at the bottom; the wheel scrolls back as far as there is history (Windows g_pub_scroll), asking YouGame for
+  // the page before once the oldest line is on screen.
   p.save();
   p.setClipRect(QRectF(left, top, right - left, bottom_y - top));
-  const QFontMetricsF fm(f13);
-  double yy = bottom_y;
-  for (auto it = pc.lines.rbegin(); it != pc.lines.rend() && yy > top; ++it) {
+  double yy = bottom_y + s.chat_scroll;
+  bool reached_oldest = true;
+  for (auto it = pc.lines.rbegin(); it != pc.lines.rend(); ++it) {
+    if (yy <= top) { reached_oldest = false; break; }
     const QString name = bare(it->name);
+    // Walter, Melee Unlocked's helper: his own picture and a BOT tag, by his exact YouGame username (as on Windows,
+    // launcher_skin_beta.inl is_walter_account), so a player who takes his name never passes as him.
+    const bool walter = it->sender == "retrokoala-6530";
+    const QFont f11b = font(Face::F11b);
+    const double tag_w = walter ? text_width(f11b, QStringLiteral("BOT")) + 10 : 0;
     const double nx = left + 21, nw = std::min(104.0, text_width(f13b, name));
-    const double bx = nx + nw + 6;
-    // the body after the name when it fits, else wrapped under it
-    const QString body = q(it->body);
-    const QRectF one = fm.boundingRect(QRectF(bx, 0, right - bx, 1000), Qt::TextWordWrap, body);
-    const bool inline_body = one.height() <= fm.height() + 1;
-    const QRectF under = inline_body ? one : fm.boundingRect(QRectF(left, 0, right - left, 1000), Qt::TextWordWrap, body);
-    const double h = (inline_body ? std::max(21.0, under.height() + 4) : 21 + under.height() + 2);
+    const double bx = nx + nw + 6 + (walter ? tag_w + 4 : 0);
+    // the body after the name when it fits on that line, else wrapped under it (emoji, :walter: and :fox: as icons)
+    const chat_text::Laid one = chat_text::lay(it->body, f13, right - bx);
+    const bool inline_body = one.h <= QFontMetricsF(f13).height() * 1.6;
+    const chat_text::Laid laid = inline_body ? one : chat_text::lay(it->body, f13, right - left);
+    const double h = inline_body ? std::max(21.0, laid.h + 4) : 21 + laid.h + 2;
     yy -= h;
-    avatar(p, it->main, left, yy + 2.5, 16, name);
+    if (yy > bottom_y) continue;   // scrolled back past it
+    if (walter) p.drawImage(QRectF(left, yy + 2.5, 16, 16), chat_text::emote(0, 48));
+    else avatar(p, it->main, left, yy + 2.5, 16, name);
     tx(p, name, nx, yy + 2, f13b, it->mine ? kOk : P.accent, nw + 2);
-    p.setFont(f13);
-    p.setPen(P.text);
-    if (inline_body) p.drawText(QRectF(bx, yy + 2, right - bx, h), Qt::TextWordWrap, body);
-    else p.drawText(QRectF(left, yy + 21, right - left, under.height() + 2), Qt::TextWordWrap, body);
+    if (walter) {
+      fill_box(p, nx + nw + 5, yy + 3, tag_w, 15, 4, QColor(0x58, 0x65, 0xF2));
+      tx(p, QStringLiteral("BOT"), nx + nw + 5, yy + 4, f11b, Qt::white, tag_w, Qt::AlignHCenter);
+    }
+    if (inline_body) chat_text::draw(p, laid, bx, yy + 1, f13, P.text);
+    else chat_text::draw(p, laid, left, yy + 20, f13, P.text);
   }
   p.restore();
+  if (reached_oldest) {   // the oldest line is on screen: no further back than its top; ask for the page before
+    c.chat_scroll_max = std::max(0.0, s.chat_scroll - (yy - top));
+    if (pc.more) core::yglobby::public_chat_more();
+  } else {
+    c.chat_scroll_max = s.chat_scroll + 100000;
+  }
+  if (s.chat_scroll > 0) {   // scrolled back: a button to the newest lines
+    const double bw = 86, bx = CL + CW / 2 - bw / 2, by = bottom_y - 30;
+    fill_box(p, bx, by, bw, 24, 12, c.hot(A_CHAT_NEWEST) ? P.soft_page : P.raised);
+    line_box(p, bx, by, bw, 24, 12, P.accent);
+    tx(p, QStringLiteral("\u2193 ") + L10(QStringLiteral("Newest")), bx, by + 4, f12, P.text, bw, Qt::AlignHCenter);
+    c.hit(QRectF(bx, by, bw, 24), A_CHAT_NEWEST);
+  }
   (void)f11;
 }
 

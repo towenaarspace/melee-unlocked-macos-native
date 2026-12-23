@@ -70,7 +70,7 @@ int main() {
   CHECK(!command_payload_valid(CMD_CLEANUP_CONNECTION, &invalid, 1));
   // The lobby select's private command: exact sizes and ranges only.
   const uint8_t enter[] = {MU_LOBBY_OP_ENTER}, read_view[] = {MU_LOBBY_OP_READ}, start[] = {MU_LOBBY_OP_START, 0};
-  const uint8_t start21[] = {MU_LOBBY_OP_START, 21}, pick[] = {MU_LOBBY_OP_PICK, 25, 5, 2}, bad_pick[] = {MU_LOBBY_OP_PICK, 26, 0, 0};
+  const uint8_t start21[] = {MU_LOBBY_OP_START, 21}, pick[] = {MU_LOBBY_OP_PICK, 25, 5, 2}, bad_pick[] = {MU_LOBBY_OP_PICK, 25, 6, 0};
   const uint8_t rules[] = {MU_LOBBY_OP_RULES, 1, 0, 0, 4, 8, 1}, bad_rules[] = {MU_LOBBY_OP_RULES, 1, 0, 0, 0, 8, 1};
   const uint8_t seat[] = {MU_LOBBY_OP_SEAT, 3, 9}, bad_seat[] = {MU_LOBBY_OP_SEAT, 6, 1}, cpu_up[] = {MU_LOBBY_OP_CPU_PICK, 2, MU_LOBBY_NONE, 0, 0};
   const uint8_t enter_long[] = {MU_LOBBY_OP_ENTER, 1}, unknown[] = {MU_LOBBY_OP_COUNT};
@@ -80,6 +80,14 @@ int main() {
   CHECK(!command_payload_valid(MU_LOBBY_COMMAND, start21, sizeof start21));
   CHECK(command_payload_valid(MU_LOBBY_COMMAND, pick, sizeof pick));
   CHECK(!command_payload_valid(MU_LOBBY_COMMAND, bad_pick, sizeof bad_pick));
+  // A mod's added fighter (the disc's id, its own costume range) goes out as a person's own pick only.
+  const uint8_t added[] = {MU_LOBBY_OP_PICK, 34, 9, 1}, added_none[] = {MU_LOBBY_OP_PICK, MU_LOBBY_NONE, 0, 0};
+  const uint8_t added_hover[] = {MU_LOBBY_OP_HOVER, 34, 0, 0}, added_two[] = {MU_LOBBY_OP_LOCAL_PICK, 34, 0, 0}, added_cpu[] = {MU_LOBBY_OP_CPU_PICK, 2, 34, 0, 0};
+  CHECK(command_payload_valid(MU_LOBBY_COMMAND, added, sizeof added));
+  CHECK(!command_payload_valid(MU_LOBBY_COMMAND, added_none, sizeof added_none));
+  CHECK(!command_payload_valid(MU_LOBBY_COMMAND, added_hover, sizeof added_hover));
+  CHECK(!command_payload_valid(MU_LOBBY_COMMAND, added_two, sizeof added_two));
+  CHECK(!command_payload_valid(MU_LOBBY_COMMAND, added_cpu, sizeof added_cpu));
   CHECK(command_payload_valid(MU_LOBBY_COMMAND, rules, sizeof rules));
   CHECK(!command_payload_valid(MU_LOBBY_COMMAND, bad_rules, sizeof bad_rules));
   CHECK(command_payload_valid(MU_LOBBY_COMMAND, seat, sizeof seat));

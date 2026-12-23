@@ -191,6 +191,7 @@ int serve_web(int argc, char** argv) {
       site_call("GET", line.substr(4), "", &status, &body, &why);
       std::printf("GOT %d %s\n", status, body.empty() ? why.c_str() : body.c_str()); std::fflush(stdout);
     }
+    if (line == "NOTES") { for (const auto& n : take_public_notes()) std::printf("NOTE %s\n", n.c_str()); std::printf("GOT 0 \n"); std::fflush(stdout); }
     line.clear();
   }
   return 0;

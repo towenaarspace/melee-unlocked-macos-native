@@ -690,8 +690,11 @@ Image panel(const Model& m) {
     fill_box(c, L, cy, R-L, ch, 8, themed ? tone(0x493888) : kCard, themed ? tone(0x282044) : kRow);
     line_box(c, L, cy, R-L, ch, 8, 2.0f, themed ? tone(0x8272E2) : kCardEdge);
     float x = L + 13;
-    x += text(c, r.host.empty() ? r.name : r.host, x, cy + 7, 23, kAmber, 132);
-    x += text(c, " is hosting ", x, cy + 7, 23, kWhite);
+    if (r.host.empty()) x += text(c, "Public room open  ", x, cy + 7, 23, kAmber);   // YouGame names no host
+    else {
+      x += text(c, r.host, x, cy + 7, 23, kAmber, 132);
+      x += text(c, " is hosting ", x, cy + 7, 23, kWhite);
+    }
     if (R - 13 - x > 20) text(c, r.name, x, cy + 7, 23, kWhite, R - 13 - x);
     draw_room_rules(c, r.card_line, L + 13, cy + 35, L + 441);
     // Codex's room cards: each seat as a face. A taken seat shows its player's shared main (a blank face when it is

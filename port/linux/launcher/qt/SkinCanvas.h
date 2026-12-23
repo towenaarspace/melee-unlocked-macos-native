@@ -33,6 +33,7 @@ class SkinCanvas : public QWidget {
   void set_on_act(std::function<void(int act, int arg)> on_act) { on_act_ = std::move(on_act); }
   QStackedWidget* pages() const { return pages_; }   // Game, Replays, Mods, Build (nav 2 to 5)
   QString take_code();   // the room code box's text
+  double page_right_px() const;   // the Play page's right edge (skin::page_right) in this widget's pixels
   void set_on_chat(std::function<void(const QString&)> send) { on_chat_ = std::move(send); }   // Enter in the Beta chat
 
  protected:
@@ -52,6 +53,7 @@ class SkinCanvas : public QWidget {
   double scale() const;   // device-independent pixels per mockup unit
   void place_children();
   const skin::Hit* hit_at(const QPointF& pos) const;
+  void open_picker();
 
   skin::State state_;
   QVector<skin::Hit> hits_;
@@ -73,4 +75,6 @@ class SkinCanvas : public QWidget {
   QRectF chat_box_;
   std::function<void(const QString&)> on_chat_;
   QImage art_;   // Bailey
+  QRectF chat_area_, pick_button_;   // the Beta's public chat as the last paint left it (mockup units)
+  double chat_scroll_max_ = 0;
 };

@@ -10,6 +10,7 @@
 #include <set>
 #include <string>
 #include <utility>
+#include <vector>
 
 namespace launcher::room_sharing {
 using json = nlohmann::json;
@@ -84,4 +85,87 @@ inline bool parse_entry(const json& value, int64_t now, Room* out) {
   *out = std::move(room);
   return true;
 }
+
+// A public room YouGame does not list, told from launcher to launcher (12-22: one account's public rooms never appeared in
+// YouGame's list, on any PC, while another account's did after 30 s). open:<user> = [code, unix s, mode, seats, taken,
+// home] in the shared world, only while its host has it set to Public and the list leaves it out. No name goes with it;
+// home is the host's own room code (friends_room_contract::home_room), so a friend who types their code gets there.
+inline json make_open(const std::string& code, int64_t now, const std::string& mode, int size, int players,
+                      const std::string& home = {}) {
+  const bool party = mode == "mu-launcher";
+  if (!valid_code(code) || (!party && !::yougame::friends_room_contract::declared_mode(mode)) || size < 2 || size > 8 ||
+      players < 1 || players >= size) return json::array();
+  return json::array({code, now, mode, size, players, ::yougame::friends_room_contract::is_home_room(home) ? home : std::string()});
+}
+// user: whose entry it was read from (open:<user>), the room's host.
+struct OpenRoom { std::string code, mode, home; int size = 0, players = 0; std::string user; };
+inline bool parse_open(const json& value, int64_t now, OpenRoom* out) {
+  if (!out || !value.is_array() || value.size() != 6 || !value[5].is_string() || !value[0].is_string() || !value[1].is_number_integer() ||
+      !value[2].is_string() || !value[3].is_number_integer() || !value[4].is_number_integer()) return false;
+  const double at = value[1].get<double>(), size = value[3].get<double>(), players = value[4].get<double>();
+  if (at < 0 || (double)now - at >= 150 || at - (double)now >= 60 || size < 2 || size > 8 || players < 1 || players >= size) return false;
+  const OpenRoom room{value[0].get<std::string>(), value[2].get<std::string>(), value[5].get<std::string>(), (int)size, (int)players, {}};
+  if (make_open(room.code, now, room.mode, room.size, room.players).empty() ||
+      (!room.home.empty() && !::yougame::friends_room_contract::is_home_room(room.home))) return false;
+  *out = room;
+  return true;
+}
+// The launcher's own room (8 seats) whose game opened a public room: both are on YouGame's list, two rows for one lobby (TheOP
+// 12-22). The host adds the launcher room's code to its lobby:<user> entry; a launcher that knows it shows the game's row
+// only. Versions before 1.1.8 ignore the extra field. attributes keep their place (-1: none).
+inline json with_party(json entry, const std::string& party) {
+  if (!entry.is_array() || entry.size() < 5 || !valid_code(party) || (entry[0].is_string() && lobby_code::fold(entry[0].get<std::string>()) == lobby_code::fold(party))) return entry;
+  if (entry.size() == 5) entry.push_back(-1);
+  entry.push_back(party);
+  return entry;
+}
+inline std::string party_of(const json& entry) {
+  return entry.is_array() && entry.size() >= 7 && entry[6].is_string() && valid_code(entry[6].get<std::string>()) ? entry[6].get<std::string>() : std::string();
+}
+
+// This PC's clock against YouGame's (a virtual machine 16 hours ahead threw every shared room away as old, 12-22). Under 30 s
+// is a clock that is right enough, and the answer's own trip.
+inline int64_t clock_skew(int64_t server, int64_t local) {
+  const int64_t off = server - local;
+  return server <= 0 || (off < 30 && off > -30) ? 0 : off;
+}
+
+// The shared rooms YouGame's own list does not have, one per code, at most 50: never two rows for one room.
+inline std::vector<OpenRoom> unlisted(const std::vector<OpenRoom>& shared, const std::set<std::string>& listed) {
+  std::vector<OpenRoom> out;
+  std::set<std::string> seen;
+  for (const auto& code : listed) seen.insert(lobby_code::fold(code));
+  for (const auto& room : shared)
+    if (out.size() < 50 && seen.insert(lobby_code::fold(room.code)).second) out.push_back(room);
+  return out;
+}
+
+// Whether YouGame really lists a public room this PC hosts. The launcher used to say "listed" the moment it asked, and no
+// log said otherwise, so three player reports could not be told apart. A fresh list decides; one read too early does not.
+struct ListingWatch {
+  static constexpr uint64_t kPatienceMs = 75000;   // the list is read every 30 s and YouGame takes a moment
+  std::string code;
+  uint64_t since = 0;
+  bool listed = false, told = false;
+  bool share = false;   // not on YouGame's list (yet): the launchers tell each other about it at once (make_open)
+  struct Event { std::string log; bool missing = false; };
+  // room: the hosted public room, "" none (or full, in a match, or behind a password: YouGame lists none of those).
+  // list_at: when the last good list was read, 0 never.
+  Event step(const std::string& room, uint64_t now, uint64_t list_at, bool on_list, size_t list_size) {
+    if (room != code) { *this = {}; code = room; since = now; }
+    share = !code.empty() && !(on_list && list_at > since);
+    if (code.empty() || list_at <= since) return {};
+    const std::string after = " after " + std::to_string((list_at - since) / 1000) + " s";
+    if (on_list) {
+      const bool first = !listed;
+      listed = true;
+      if (first) return {"public room " + code + " is on YouGame's list" + after, false};
+      return {};
+    }
+    if (listed) { listed = false; told = true; return {"public room " + code + " left YouGame's list" + after, false}; }
+    if (told || list_at - since < kPatienceMs) return {};
+    told = true;
+    return {"public room " + code + " is NOT on YouGame's list" + after + " (the list has " + std::to_string(list_size) + " rooms)", true};
+  }
+};
 }  // namespace launcher::room_sharing

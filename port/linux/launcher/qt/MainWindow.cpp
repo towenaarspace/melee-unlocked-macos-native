@@ -14,9 +14,11 @@
 
 #include <cstdio>
 #include <cstring>
+#include <cstdlib>
 #include "pages/GamePage.h"
 #include "pages/ReplaysPage.h"
 #include "pages/ModsPage.h"
+#include "pages/LeaderboardPage.h"
 
 #include <QApplication>
 #include <QCursor>
@@ -152,6 +154,8 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent) {
   mods_ = new pages::ModsPage;
   canvas_->pages()->addWidget(mods_);
   canvas_->pages()->addWidget(scrolled(build_));
+  leaderboard_ = new pages::LeaderboardPage;
+  canvas_->pages()->addWidget(scrolled(leaderboard_));   // nav 6, the sidebar's Leaderboard
   canvas_->set_on_act([this](int a, int arg) { act(a, arg); });
   setCentralWidget(canvas_);
 #ifdef __APPLE__
@@ -197,7 +201,7 @@ void MainWindow::refresh_state(bool status) {
   s.me.code = QString::fromStdString(yg.code);
   s.me.message = QString::fromStdString(yg.message);
   // The lobby: polled while its pages are on screen (the worker asks YouGame only then, as on Windows).
-  const bool view = (s.nav == 0 || s.nav == 1) && isVisible() && !isMinimized();
+  const bool view = (s.nav == 0 || s.nav == 1 || s.nav == 6) && isVisible() && !isMinimized();   // 6: the ladder
   if (view != lobby_view_) { lobby_view_ = view; core::yglobby::set_view(view); }
   s.lobby = core::yglobby::current();
 #ifdef __APPLE__
@@ -207,13 +211,22 @@ void MainWindow::refresh_state(bool status) {
   if (s.beta) {
     s.party = core::yglobby::party();
     s.chat = core::yglobby::public_chat();
+    if (std::getenv("MELEE_LAUNCHER_TEST") && std::getenv("MELEE_LAUNCHER_TEST_PUBLIC_CHAT") && s.chat.lines.empty()) {
+      // test runs only: a chat long enough to scroll, with emoji, :walter: and fighter codes (Windows' PUBLIC_TIMES)
+      s.chat.loaded = s.chat.signed_in = true;
+      for (int i = 0; i < 30; ++i)
+        s.chat.lines.push_back({std::to_string(i), i % 2 ? "Kirbo" : "Sandy",
+                                i % 3 == 0 ? "gg :fox: vs :falco: was close \xF0\x9F\x94\xA5 :walter:"
+                                           : "line " + std::to_string(i) + " of a long chat that wraps onto a second row of text here",
+                                "", 0, false, i % 2 ? 4 : 15});
+    }
     // The Mac app: the SwiftUI chat (SwiftChat.h); the chats as tabs in the rail (dmstyle=1, Windows' Look menu "Chat
     // tabs in the rail") or as windows docked along the bottom (the default).
     s.chat_embedded = swift_chat::available();
     const bool rail_tabs = swift_chat::available() && core::settings::ini_value("dmstyle") == "1";
     s.rail_chat_h = rail_tabs ? 260 : 0;
     const double f = std::min({1.0, canvas_->width() / 1264.0, canvas_->height() / 560.0});
-    chats_->update(core::yglobby::dm_chats(), int(964 * f), canvas_->height() - int(50 * f), s.nav <= 1 && !rail_tabs);
+    chats_->update(core::yglobby::dm_chats(), int(canvas_->page_right_px()), canvas_->height() - int(50 * f), s.nav <= 1 && !rail_tabs);
     swift_chat::refresh();
   } else {
     chats_->update({}, 0, 0, false);   // the first lobby has no chat windows
@@ -247,6 +260,7 @@ void MainWindow::refresh_state(bool status) {
     s.status.extension = core::settings::options().yg_extension;
   }
   canvas_->set_state(s);
+  if (s.nav == 6) leaderboard_->set_data(s.lobby);
   if (status) refresh_pages();
 }
 
@@ -385,6 +399,12 @@ void MainWindow::act(int a, int arg) {
       else if (arg == 2) dialogs::send_logs(this);
       else if (arg == 3) QDesktopServices::openUrl(QUrl(QStringLiteral("https://discord.gg/nw9h5uj4K9")));
       else if (arg == 1) look_menu();
+      else if (arg == skin::kToolLeaderboard) { act(skin::A_NAV, 6); return; }
+      else if (arg == skin::kToolFriends) {   // the rail's Friends list, on the Play page
+        s.nav = 0;
+        s.rail_tab = 1;
+        canvas_->set_state(s);
+      }
       break;
     case skin::A_STATUS:
       // Windows' status_click.

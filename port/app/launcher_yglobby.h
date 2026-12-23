@@ -32,7 +32,8 @@ struct Player { std::wstring name, code; int main = -1; bool in_match = false, f
 struct Room { std::wstring name, host, rules; std::vector<int> members; int mode = 0; int players = 1, size = 2;
               bool in_game = false; int viewers = 0; int build = 0; std::wstring code;
               bool supported = true; std::wstring native_mode; std::vector<std::wstring> member_names;
-              int attributes = -1; };
+              int attributes = -1;
+              bool shared = false; std::wstring home; std::string owner; };   // told by its host's launcher, not by YouGame's list (add_unlisted_rooms)
 struct Side { int main; std::wstring name; };
 struct Live { std::vector<Side> a, b; int kind = 0; std::wstring what, game; int viewers = 0; int build = 0; std::wstring code; };
 struct Standing { std::wstring name, user; int place, rating, wins, matches; };
@@ -119,6 +120,10 @@ std::string take_challenge();
 using GameLobbyMember = launcher::room_snapshot::Member;
 using GameLobby = launcher::room_snapshot::Lobby;
 GameLobby game_lobby();
+// Called on the UI timer: each new thing to log about the public rooms this PC hosts (YouGame lists it, or does not).
+// missing: the host should hear it.
+struct ListingNote { std::string log; bool missing = false; };
+std::vector<ListingNote> listing_notes();
 room::State game_party();
 bool game_party_send(const std::string& session, const std::string& body);
 int take_public_want();   // play(6): 1 public, 0 private

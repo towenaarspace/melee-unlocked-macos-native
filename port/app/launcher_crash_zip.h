@@ -4,6 +4,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #pragma once
 #include <algorithm>
+#include <cctype>
 #include <cstddef>
 #include <cstdint>
 #include <chrono>
@@ -181,6 +182,16 @@ inline std::string newest_game_dir(const std::string& first, const std::vector<s
   return best;
 }
 
+// The version a crash text or a game log names ("..., version 1.1.4" on the crash's first line, "Melee Unlocked 1.1.4,"
+// on the log's); "" when it names none.
+inline std::string named_version(const std::vector<uint8_t>& data, const std::string& mark) {
+  const std::string head(data.begin(), data.begin() + (std::ptrdiff_t)std::min<size_t>(data.size(), 2048));
+  const size_t at = head.find(mark);
+  if (at == std::string::npos) return {};
+  std::string version;
+  for (size_t i = at + mark.size(); i < head.size() && (std::isdigit((unsigned char)head[i]) || head[i] == '.'); ++i) version += head[i];
+  return version;
+}
 // "Send logs": the crash files that exist (a crash text only when it is newer than `since`, so an
 // old crash is not mixed into a new report), plus the newest session trace from the replay folders
 // when it was written in the last day. A trace is frame rows of inputs, timing and checksums only.
@@ -191,6 +202,17 @@ inline std::vector<File> collect_logs(const std::string& game_dir, const std::st
     if (!include_crash && std::string(part.name) == "melee_port_crash.txt") continue;
     auto data = read_tail(part_path(part, game_dir, launcher_dir), part.max_bytes);
     if (!data.empty()) files.emplace_back(part.name, private_report_text(part.name, data, data.size() >= part.max_bytes));
+  }
+  // A crash text of another version than the session's log is an old crash: it headed every later report of that player
+  // (12-22, a 0.9.113 crash on a 1.1.4 lag test).
+  {
+    std::string crash, log;
+    for (const auto& f : files) {
+      if (f.first == "melee_port_crash.txt") crash = named_version(f.second, ", version ");
+      if (f.first == "melee_port.log") log = named_version(f.second, "Melee Unlocked ");
+    }
+    if (!crash.empty() && !log.empty() && crash != log)
+      files.erase(std::remove_if(files.begin(), files.end(), [](const File& f) { return f.first == "melee_port_crash.txt"; }), files.end());
   }
   // The newest older session that played online, when neither of the two above did. A player reports an
   // online problem ("ranked games not counting", 11-22) after a few more starts: the two newest logs were

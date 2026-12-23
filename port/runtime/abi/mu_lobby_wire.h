@@ -118,6 +118,10 @@
 #define MU_LOBBY_NAME 16
 #define MU_LOBBY_CHAR_MAX 25
 #define MU_LOBBY_COLOR_MAX 5
+/* A mod's added fighter in a person's own PICK and in the view's pick (the disc's external id): the room itself carries
+ * a stand-in, the real one goes between the games (yougame_added_fighters.h). */
+#define MU_LOBBY_ADDED_MAX 0x7E
+#define MU_LOBBY_ADDED_COLOR_MAX 0x3F
 #define MU_LOBBY_TEAM_MAX 2
 #define MU_LOBBY_RULE_MIN 1
 #define MU_LOBBY_RULE_MAX 99
@@ -322,6 +326,10 @@ static inline int mu_lobby_pick_ok(unsigned ch, unsigned color, unsigned team)
 {
     return ch <= MU_LOBBY_CHAR_MAX && color <= MU_LOBBY_COLOR_MAX && team <= MU_LOBBY_TEAM_MAX;
 }
+static inline int mu_lobby_added_ok(unsigned ch, unsigned color, unsigned team)
+{
+    return ch > MU_LOBBY_CHAR_MAX && ch <= MU_LOBBY_ADDED_MAX && color <= MU_LOBBY_ADDED_COLOR_MAX && team <= MU_LOBBY_TEAM_MAX;
+}
 static inline int mu_lobby_stage_ok(unsigned stage)
 {
     return stage == 0 || (stage >= 2 && stage <= 32 && stage != 21 && stage != 26);
@@ -368,7 +376,8 @@ static inline int mu_lobby_request_ok(const unsigned char* p, size_t n)
     if (!p || !n || n != mu_lobby_request_size(p[0])) return 0;
     switch (p[0]) {
     case MU_LOBBY_OP_LOCAL_HOVER: case MU_LOBBY_OP_LOCAL_PICK:
-    case MU_LOBBY_OP_HOVER: case MU_LOBBY_OP_PICK: return mu_lobby_pick_ok(p[1], p[2], p[3]);
+    case MU_LOBBY_OP_HOVER: return mu_lobby_pick_ok(p[1], p[2], p[3]);
+    case MU_LOBBY_OP_PICK: return mu_lobby_pick_ok(p[1], p[2], p[3]) || mu_lobby_added_ok(p[1], p[2], p[3]);
     case MU_LOBBY_OP_LINEUP: {
         unsigned i, seen = 0;
         if (p[1] > 4) return 0;

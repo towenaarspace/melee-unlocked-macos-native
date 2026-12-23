@@ -801,6 +801,14 @@ static int windows_handle_transfer_completion(struct usbi_transfer *itransfer)
 	enum libusb_transfer_status status, istatus;
 	DWORD result, bytes_transferred;
 
+	// Melee Unlocked: the device was closed after this transfer finished and before it was handled. do_close has
+	// taken it off the in-flight list and cleared its device handle, which everything below reads. Drop it: the
+	// owner gave up on it when it closed the device. (clear_transfer_priv reads the device as well.)
+	if (USBI_TRANSFER_TO_LIBUSB_TRANSFER(itransfer)->dev_handle == NULL) {
+		transfer_priv->handle = NULL;
+		return LIBUSB_SUCCESS;
+	}
+
 	if (GetOverlappedResult(transfer_priv->handle, &transfer_priv->overlapped, &bytes_transferred, FALSE))
 		result = NO_ERROR;
 	else

@@ -466,6 +466,8 @@ static bool chat_window_key(HWND h, UINT m, WPARAM w, LPARAM l) {
   return false;
 }
 
+constexpr UINT_PTR kFramePressTimer = 0x4D55;   // while Windows' own move, resize or button loop runs (WM_NCLBUTTONDOWN)
+int g_frame_press_up = 0;                       // timer ticks since the mouse button was seen up; the window's thread only
 LRESULT CALLBACK wnd_proc(HWND h, UINT m, WPARAM w, LPARAM l) {
   // wParam +8: the other window's answer (the mode it took); else a request, answered to the window
   // in lParam once it is done (so that window moves this one only after it saved where it was).
@@ -732,6 +734,34 @@ LRESULT CALLBACK wnd_proc(HWND h, UINT m, WPARAM w, LPARAM l) {
     // Alt pressed and released alone opens the window menu in keyboard mode, and Windows then runs
     // its modal menu loop on this thread: the renderer draws nothing until another key ends it.
     case WM_SYSCOMMAND: if ((w & 0xFFF0) == SC_KEYMENU) return 0; break;
+    // A press on the title bar or an edge: Windows runs its own move, resize or button loop on this thread until the mouse
+    // button comes up, and the renderer draws nothing meanwhile. A release that never reaches it (another program took the
+    // focus or the mouse at that moment) left it running for good, and the game waited behind the full frame queue: a
+    // player's replay froze like that, twice, after a click on the time bar at the window's bottom edge (12-22). While the
+    // loop runs a timer looks at the button itself and ends the loop once it is up.
+    case WM_NCLBUTTONDOWN: {
+      g_frame_press_up = 0;
+      SetTimer(h, kFramePressTimer, 50, nullptr);
+      const LRESULT result = DefWindowProcW(h, m, w, l);
+      KillTimer(h, kFramePressTimer);
+      return result;
+    }
+    case WM_TIMER:
+      if (w == kFramePressTimer) {
+        if (GetAsyncKeyState(GetSystemMetrics(SM_SWAPBUTTON) ? VK_RBUTTON : VK_LBUTTON) & 0x8000) { g_frame_press_up = 0; return 0; }
+        ++g_frame_press_up;
+        if (g_frame_press_up == 4) {   // 0.2 s after the button came up: the release it missed
+          host::log("window: a press on the frame was still held after the mouse button came up; ended");
+          POINT at{}; GetCursorPos(&at); ScreenToClient(h, &at);
+          PostMessageW(h, WM_LBUTTONUP, 0, MAKELPARAM(at.x, at.y));
+        } else if (g_frame_press_up >= 8) {
+          SendMessageW(h, WM_CANCELMODE, 0, 0);
+          ReleaseCapture();
+          KillTimer(h, kFramePressTimer);
+        }
+        return 0;
+      }
+      break;
     case WM_KEYDOWN: {
       // F1 opens and closes the settings panel. Taken here, from the first key-down of a press
       // (bit 30 is set on auto-repeats), rather than from ImGui's key state: the panel only runs on

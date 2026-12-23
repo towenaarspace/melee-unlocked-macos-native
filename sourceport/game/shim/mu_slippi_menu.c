@@ -2005,8 +2005,19 @@ static int lobby_view_op(unsigned char op, MuLobbyView* out)
 {
     unsigned char buf[MU_LOBBY_VIEW_SIZE];
     unsigned int got = 0;
+    int i;
     if (mu_slippi_cmd(MU_LOBBY_COMMAND, &op, 1, buf, sizeof buf, &got) != 0) return 0;
-    return mu_lobby_view_decode(buf, got, out);
+    if (!mu_lobby_view_decode(buf, got, out)) return 0;
+    for (i = 0; i < MU_LOBBY_SEATS; ++i) {   /* an added fighter: the disc's id over the wire, this game's kind here */
+        MuLobbySeat* s = &out->seats[i];
+        if (!(s->flags & MU_LOBBY_S_PICKED) || s->pick_ch <= MU_LOBBY_CHAR_MAX || s->pick_ch == MU_LOBBY_NONE) continue;
+        {
+            const int kind = mu_ak_ckind_from_mex(s->pick_ch);
+            if (kind >= 0) s->pick_ch = (unsigned char) kind;
+            else s->pick_ch = s->pick_color = 0;   /* not on this disc: what the room holds */
+        }
+    }
+    return 1;
 }
 static int lobby_read_into(MuLobbyView* out) { return lobby_view_op(MU_LOBBY_OP_READ, out); }
 

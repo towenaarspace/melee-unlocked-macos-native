@@ -2,12 +2,15 @@
 #include "ChatWindows.h"
 #include "SwiftChat.h"
 #include "Theme.h"
+#include "ChatText.h"
 
 #include <QFrame>
 #include <algorithm>
 #include <QHBoxLayout>
 #include <QLabel>
 #include <QLineEdit>
+#include <QPointer>
+#include <QScrollBar>
 #include <QTextBrowser>
 #include <QToolButton>
 #include <QUrl>
@@ -101,7 +104,7 @@ ChatWindows::Box& ChatWindows::box_for(const core::yglobby::DmChat& chat) {
   head->addWidget(b.fold);
   head->addWidget(b.close);
   col->addLayout(head);
-  b.view = new QTextBrowser(b.frame);
+  b.view = new chat_text::ChatView(b.frame);   // the codes in a message (:walter:, :fox:) as their icons
   b.view->setOpenLinks(false);
   b.view->setFont(theme::font(theme::Face::F13));
   col->addWidget(b.view, 1);
@@ -109,7 +112,23 @@ ChatWindows::Box& ChatWindows::box_for(const core::yglobby::DmChat& chat) {
   b.edit->setPlaceholderText(L10(QStringLiteral("Message")));
   b.edit->setMaxLength(500);
   b.edit->setFont(theme::font(theme::Face::F13));
-  col->addWidget(b.edit);
+  // The emoji and fighter picker at the right end of the Message box (launcher_skin_beta.inl picker_button).
+  b.pick = new QToolButton(b.frame);
+  b.pick->setText(QStringLiteral("\U0001F642"));
+  b.pick->setAccessibleName(L10(QStringLiteral("Emoji")));
+  b.pick->setToolTip(L10(QStringLiteral("Emoji")));
+  auto* typing = new QHBoxLayout;
+  typing->setSpacing(4);
+  typing->addWidget(b.edit, 1);
+  typing->addWidget(b.pick);
+  col->addLayout(typing);
+  {
+    QPointer<QLineEdit> box(b.edit);
+    QToolButton* pick = b.pick;
+    connect(b.pick, &QToolButton::clicked, this, [box, pick] {
+      chat_text::open_picker(pick, pick->mapToGlobal(QPoint(pick->width(), 0)), [box](const QString& add) { if (box) box->insert(add); });
+    });
+  }
   const std::string user = chat.user;
   connect(b.fold, &QToolButton::clicked, this, [user] { core::yglobby::dm_toggle(user); });
   connect(b.close, &QToolButton::clicked, this, [user] { core::yglobby::dm_close(user); });
@@ -150,13 +169,14 @@ void ChatWindows::update(const std::vector<core::yglobby::DmChat>& chats, int ri
     b.fold->setText(c->expanded ? QStringLiteral("–") : QStringLiteral("□"));
     b.view->setVisible(c->expanded);
     b.edit->setVisible(c->expanded);
+    b.pick->setVisible(c->expanded);
     if (c->expanded) {
       QString html;
       if (c->loading && c->messages.empty()) html = QStringLiteral("<p style='color:%1'>Loading the messages...</p>").arg(P.dim.name());
       for (const auto& m : c->messages) {
         const QString who = m.mine ? L10(QStringLiteral("You")) : bare(c->name);
         html += QStringLiteral("<p style='margin:0 0 4px 0'><b style='color:%1'>%2</b> %3")
-                    .arg((m.mine ? QColor(0x6B, 0xD3, 0x8B) : P.accent).name(), who.toHtmlEscaped(), q(m.text).toHtmlEscaped());
+                    .arg((m.mine ? QColor(0x6B, 0xD3, 0x8B) : P.accent).name(), who.toHtmlEscaped(), chat_text::ChatView::html(m.text));
         const std::string code = core::yglobby::invite_code_in(m.text);
         if (!code.empty() && !m.mine) {
           html += QStringLiteral(" <a style='color:%1' href='party:%2#%3'>Join</a>")
@@ -167,10 +187,14 @@ void ChatWindows::update(const std::vector<core::yglobby::DmChat>& chats, int ri
         html += QStringLiteral("</p>");
       }
       if (!c->note.empty()) html += QStringLiteral("<p style='color:%1'>%2</p>").arg(P.dim.name(), q(c->note).toHtmlEscaped());
-      if (html != b.shown) {
+      if (html != b.shown) {   // new lines: follow them, unless the reader scrolled back to older ones
+        QScrollBar* bar = b.view->verticalScrollBar();
+        const bool at_end = b.shown.isEmpty() || bar->value() >= bar->maximum() - 4;
+        const int was = bar->value();
         b.shown = html;
         b.view->setHtml(html);
-        b.view->moveCursor(QTextCursor::End);
+        if (at_end) b.view->moveCursor(QTextCursor::End);
+        else bar->setValue(was);
       }
     }
     b.frame->show();

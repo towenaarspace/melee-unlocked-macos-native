@@ -836,7 +836,8 @@ static unsigned char mu_f4_u8(unsigned v, unsigned max) { return (unsigned char)
  * included), at most MU_LOBBY_COLOR_MAX + 1, as COSTUMES sends it (mu_slippi_menu.c). */
 static unsigned mu_f4_colors(unsigned ch)
 {
-    const unsigned n = ch <= MU_LOBBY_CHAR_MAX ? gm_GetNumCostumesForCKind((u8) ch) : 0;
+    const unsigned n = ch <= MU_LOBBY_CHAR_MAX || MU_AK_CKIND(ch) ? gm_GetNumCostumesForCKind((u8) ch) : 0;
+    if (MU_AK_CKIND(ch)) return n < 1 ? 1 : n > MU_LOBBY_ADDED_COLOR_MAX + 1 ? MU_LOBBY_ADDED_COLOR_MAX + 1 : n;
     return n < 1 ? 1 : n > MU_LOBBY_COLOR_MAX + 1 ? MU_LOBBY_COLOR_MAX + 1 : n;
 }
 
@@ -856,6 +857,7 @@ static unsigned char mu_f4_door_color(int i, unsigned ch, unsigned costume)
 {
     const unsigned n = mu_f4_colors(ch);
     unsigned char c = mu_f4_color(ch, costume);
+    if (ch > MU_LOBBY_CHAR_MAX) return mu_f4.door_color[i] = c;   /* an added fighter: every costume goes to the others */
     if (costume > MU_LOBBY_COLOR_MAX && costume == n && mu_f4.door_color[i] == n - 1) c = 0;
     mu_f4.door_color[i] = c;
     return c;
@@ -881,6 +883,10 @@ static void mu_f4_local(CSSData* css, int mine)
     PlayerInitData* p = &css->vs.start.players[mine];
     unsigned char* sent = mine == mu_f4.view.my_seat ? mu_f4.sent : mu_f4.partner_sent;
     unsigned char req[4];
+    /* A mod's added fighter: this player's own seat in a room whose picks each game sends the others itself. A Doubles
+     * home, Player 2 and MeleeVS keep standard fighters. */
+    const int added_room = mine == mu_f4.view.my_seat && !mu_f4_doubles() && !(mu_f4.view.mode & MU_LOBBY_M_MELEEVS);
+    int added_ext = -1;
     {
         /* A new room or a new seat (two friends who typed each other's code hop rooms, 12-03): the
          * room has none of this player's picks yet, so nothing sent before counts. */
@@ -922,24 +928,29 @@ static void mu_f4_local(CSSData* css, int mine)
     if (mu_f4_searching()) return;   /* Doubles: locked while Rooms searches */
     req[0] = MU_F4_IDLE;
     req[1] = req[2] = req[3] = 0;
-    /* A mod's added fighter (ACE, Akaneia, Terminal): YouGame's rooms carry kinds 0-25 only (Rooms refuses the frame),
-     * so the pick never reached the room and the lobby waited on "Everyone needs to pick" (player report 12-05). */
+    /* A mod's added fighter (ACE, Akaneia, Terminal): YouGame's rooms carry kinds 0-25 only (Rooms refuses the frame). Since
+     * 12-22 the pick goes out by its disc id: the host gives the room a stand-in and the games send each other the real one
+     * (yougame_added_fighters.h). Where that can't be, the note says so. */
+    if (added_room && coin->x5 == 0 && MU_AK_CKIND((unsigned char) p->ckind)) {
+        added_ext = mu_ak_mex_external(p->ckind);
+        if (added_ext <= MU_LOBBY_CHAR_MAX || added_ext > MU_LOBBY_ADDED_MAX) added_ext = -1;
+    }
     {
         static int told_kind = -1;
-        if (coin->x5 == 0 && (unsigned) p->ckind > MU_LOBBY_CHAR_MAX && door->sel_icon < CSS_NONE &&
+        if (added_ext < 0 && coin->x5 == 0 && (unsigned) p->ckind > MU_LOBBY_CHAR_MAX && door->sel_icon < CSS_NONE &&
             icons[door->sel_icon].char_kind == p->ckind) {
             if (told_kind != p->ckind) {
                 told_kind = p->ckind;
-                strncpy(mu_f4.note_text, "Added fighters play in Slippi Direct only.",
+                strncpy(mu_f4.note_text, "Added fighters can't play in this mode.",
                         sizeof mu_f4.note_text - 1);
                 mu_f4.note_text[sizeof mu_f4.note_text - 1] = 0;
                 mu_f4.note_text_frames = 300;
-                OSReport("friends lobby: added fighter %d picked; YouGame rooms carry 0-%d only\n", (int) p->ckind,
+                OSReport("friends lobby: added fighter %d picked; this room carries 0-%d only\n", (int) p->ckind,
                          MU_LOBBY_CHAR_MAX);
             }
         } else told_kind = -1;
     }
-    if (coin->x5 == 0 && (unsigned) p->ckind <= MU_LOBBY_CHAR_MAX) {
+    if (coin->x5 == 0 && ((unsigned) p->ckind <= MU_LOBBY_CHAR_MAX || added_ext >= 0)) {
         req[0] = MU_LOBBY_OP_PICK;
         req[1] = (unsigned char) p->ckind;
     } else if (coin->x5 != 0 && door->sel_icon < CSS_NONE && icons[door->sel_icon].char_kind <= MU_LOBBY_CHAR_MAX) {
@@ -956,13 +967,15 @@ static void mu_f4_local(CSSData* css, int mine)
             door->costume = req[2];
             mnCharSel_8025DB34((u8) mine);
         }
+        if (added_ext >= 0) req[1] = (unsigned char) added_ext;   /* the disc's id over the wire */
     }
     if (memcmp(req, sent, size) == 0) return;
     if (req[0] == MU_LOBBY_OP_PICK) {
         /* A new visit of the select (nothing sent yet) whose pick the room already has: no resend. Only
          * then: after this visit's own UNPICK the view may still show the old pick for a moment. */
         const MuLobbySeat* me = &mu_f4.view.seats[mine];
-        if (sent[0] == 0xFF && (me->flags & MU_LOBBY_S_PICKED) && me->pick_ch == req[1] && me->pick_color == req[2] &&
+        if (sent[0] == 0xFF && (me->flags & MU_LOBBY_S_PICKED) &&
+            me->pick_ch == (added_ext >= 0 ? (unsigned char) p->ckind : req[1]) && me->pick_color == req[2] &&
             me->pick_team == req[3]) {
             OSReport("friends lobby: pick %u already in the room's view (seat %d), not sent again\n", (unsigned) req[1], mine);
             memcpy(sent, req, size);
@@ -1018,6 +1031,7 @@ static unsigned mu_f4_sig(const MuLobbySeat* s)
     const unsigned team = picked ? s->pick_team : hovering ? s->hover_team : 0;
     return 0x80000000u | ((unsigned) s->kind << 26) | ((unsigned) (s->level & 15) << 22) |
            ((unsigned) picked << 21) | ((unsigned) hovering << 20) | ((ch & 0xFF) << 8) | ((color & 7) << 4) |
+           (((color >> 3) & 7) << 16) |   /* an added fighter's 9th costume on */
            (team & 3);
 }
 
@@ -1878,7 +1892,7 @@ static void mu_f4_lock_in(int mine)
         /* Doubles: the colour this machine's door wears (the pair's; the guest's pick carries its last press). */
         sel.team_id = mu_f4_doubles() && mnCharSel_803F0DFC.doors[mine].team <= MU_LOBBY_TEAM_MAX
                           ? mnCharSel_803F0DFC.doors[mine].team : me->pick_team;
-        sel.char_id = me->pick_ch;
+        sel.char_id = MU_AK_CKIND(me->pick_ch) ? (unsigned char) mu_ak_mex_external(me->pick_ch) : me->pick_ch;
         sel.char_color = me->pick_color;
         sel.char_opt = 1;
         mu_slippi_set_selections(&sel);

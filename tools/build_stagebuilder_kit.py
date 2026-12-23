@@ -22,7 +22,8 @@ import sys
 
 ROOT = Path(__file__).resolve().parents[1]
 REPO = 'https://github.com/GHCANX/melee-stagebuilder'
-HOSTS = ('battlefield', 'finaldestination')
+HOSTS = ('battlefield', 'finaldestination')   # what the release carries
+EXTRA_HOSTS = ('dreamland', 'yoshistory', 'fountain')   # downloaded with a stage that needs one: WORK/extra-bases
 README = """The Stage Builder's base stage kit, from GHCANX/melee-stagebuilder {sha}.
 Keep this folder beside the game. The game joins these overlays (the editor's live pool, collision and
 backdrop, no game data) onto the stage files from your own disc to make the editor's base stages, in
@@ -100,6 +101,10 @@ def main():
         run(dotnet, tool / 'hsdtool.dll', 'base-overlay', plans / f'base_{host}.plan.json', out / f'base_{host}.overlay.dat')
         if not (out / f'base_{host}.overlay.dat').is_file():
             raise SystemExit(f'build_stagebuilder_kit: hsdtool wrote no overlay for {host}')
+    extra = work / 'extra-bases'
+    extra.mkdir(exist_ok=True)
+    for host in EXTRA_HOSTS:
+        run(dotnet, tool / 'hsdtool.dll', 'base-overlay', plans / f'base_{host}.plan.json', extra / f'base_{host}.overlay.dat')
     (out / 'VERSION').write_text(sha + '\n')
     shutil.copy2(src / 'LICENSE.md', out / 'LICENSE.md')
     (out / 'README.txt').write_text(README.format(sha=sha))

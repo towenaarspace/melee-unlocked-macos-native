@@ -37,6 +37,7 @@ struct State {
   std::map<std::string, Member> members;
   // Admission (host only): the room's rule, its password, who was invited, and the friend check the launcher supplies.
   int privacy = kPublic;
+  bool listed = false;              // this launcher asked YouGame to list the room it created
   std::string pass;                 // host: the room's password ("" none); guest: the one typed to join it
   std::set<std::string> invited;    // lower-case accounts or names the host invited
   std::function<bool(const std::string& user, const std::string& name)> is_friend;

@@ -1873,3 +1873,5 @@ Players in this match = Jogadores nesta partida
 Mute %s (P%d)%s = Silenciar %s (P%d)%s
 Compatibility: classic Windows output = Compatibilidade: saída clássica do Windows
 Compatibility uses the classic Windows output on the default device. Try it when a headset plays nothing. = Compatibilidade usa a saída clássica do Windows no dispositivo padrão. Experimente quando um headset não tocar nada.
+SEND LOGS SO HERO OR SEIMY CAN FIX THE BUGS = ENVIE OS LOGS PARA O HERO OU SEIMY CORRIGIR OS BUGS
+Opens a box for a short note. Nothing is sent until you press Send. = Abre uma caixa para uma nota curta. Nada é enviado até você apertar Enviar.

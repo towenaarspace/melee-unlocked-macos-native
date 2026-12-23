@@ -3148,6 +3148,12 @@ void load_pc_settings(RenderOptions& options, int& volume) {
   // of key order, then save separate values so future online changes leave offline play alone.
   if (!offline_delay_frames_seen) options.offline_delay_frames = slippi::online::config().delay;
   RenderOptions::live_offline_delay_frames() = options.offline_delay_frames;
+  // The lag test measures the game itself: the player's added delay read as the game being slower than Slippi, whose
+  // delay the Lossless Adapter Manager turns off for its test. This launch only; the saved choice stays.
+  if (options.lossless_lag_test || std::getenv("MELEE_LAG_TEST")) {
+    if (options.offline_delay) host::log("lag test: the offline input delay of %d frames is off for this launch", options.offline_delay_frames);
+    RenderOptions::live_offline_delay() = false;
+  } else if (options.offline_delay) host::log("input delay: %d frames added offline", options.offline_delay_frames);
   host::early_input::set_enabled(options.early_inputs);
   slippi::online::set_skip_wii_matches(options.skip_wii_matches);
   host::late_read::set_enabled(options.online_late_read);
@@ -3257,7 +3263,7 @@ static float game_ui_scale(float client_height) {
 static int test_menu_style() {
   static const int forced = [] {
     const char* v = host::test_env::getenv("MELEE_TEST_MENU_STYLE");
-    return v ? std::clamp(std::atoi(v), 0, 5) : -1;
+    return v ? std::clamp(std::atoi(v), 0, 8) : -1;
   }();
   return forced;
 }
@@ -8054,17 +8060,21 @@ bool settings_frame(SettingsState& state, RenderOptions& options) {
     if (clean_home) {
       settings_clean_home(state);
       settings_home_quit(state, 0);
+      settings_logs_entry(state, 0);
       confirm_popup();
     } else if (dashboard_home) {
       settings_dashboard_home(state);
       settings_home_quit(state, 1);
+      settings_logs_entry(state, 1);
       confirm_popup();
     } else if (gd_home) {
       settings_gd_home(state);
       settings_home_quit(state, 2);
+      settings_logs_entry(state, 2);
       confirm_popup();
     } else if (radial_home) {
       settings_home_quit(state, 3);
+      settings_logs_entry(state, 3);
       confirm_popup();
       ImDrawList* draw = ImGui::GetWindowDrawList();
       const ImVec2 window_pos = ImGui::GetWindowPos();
@@ -8224,6 +8234,7 @@ bool settings_frame(SettingsState& state, RenderOptions& options) {
         }
     }
     ImGui::BeginDisabled(!state.open);
+    if (options.overlay_style == 4 || options.overlay_style == 5 || options.overlay_style == 8) settings_logs_entry(state, options.overlay_style);
     if ((options.overlay_style != 2 || state.fill_window) && !clean_detail_theme &&
         !redesigned_detail_theme &&
         !(options.overlay_style == 3 && !state.fill_window) &&

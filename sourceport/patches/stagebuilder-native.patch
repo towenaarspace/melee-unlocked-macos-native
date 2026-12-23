@@ -68,6 +68,38 @@ index 70dd5e3..2c0a799 100644
  }
  
  void grBattle_OnLoad(void) {}
+diff --git a/src/melee/gr/grizumi.c b/src/melee/gr/grizumi.c
+index b726578..1258e95 100644
+--- a/src/melee/gr/grizumi.c
++++ b/src/melee/gr/grizumi.c
+@@ -203,6 +203,12 @@ void grIzumi_801CBB88(void)
+             OSReport("Lagless FoD: unexpected byte %02x in the stage file\n", *flags);
+         }
+     }
++    {
++        /* Stage Builder fork: on the base stage, the collision groups are the stage's own (its pool), so the
++         * platforms' joint table (collision groups 0 to 2 on map gobj 3) must not bind them. */
++        extern int sb_base_loaded(void);
++        grIz_StageData.joint_count = sb_base_loaded() ? 0 : ARRAY_SIZE(grIz_803E0D60);
++    }
+ #endif
+     yakumono_param = Ground_GetYakumonoParam();
+     stage_info.unk8C.b4 = 0;
+@@ -213,6 +219,14 @@ void grIzumi_801CBB88(void)
+     grAnime_801C8780(r3, 3, 0, 0.0f, 1.0f);
+     Ground_801C39C0();
+     Ground_801C3BB4();
++#ifdef MU_NATIVE
++    {
++        /* Stage Builder fork: Fountain of Dreams is a backdrop host. On its base stage the live pool is map gobj
++         * 0, whose collision this stage's code neither binds nor re-syncs (stagebuilder_fork/sb_base.c). */
++        extern void sb_attach_runtime_host(int mover_map_id, int host, unsigned flags);
++        sb_attach_runtime_host(0, 4, 3u);
++    }
++#endif
+ }
+ 
+ void grIzumi_OnLoad(void)
 diff --git a/src/melee/gr/grlast.c b/src/melee/gr/grlast.c
 index 97ded94..7174aa0 100644
 --- a/src/melee/gr/grlast.c
@@ -101,6 +133,25 @@ index 97ded94..7174aa0 100644
          if (aobj->curr_frame == 100) {
              result = 10;
          }
+diff --git a/src/melee/gr/groldpupupu.c b/src/melee/gr/groldpupupu.c
+index fa8ff0a..075ebf2 100644
+--- a/src/melee/gr/groldpupupu.c
++++ b/src/melee/gr/groldpupupu.c
+@@ -165,6 +165,14 @@ void grOldPupupu_802107E0(void)
+     Ground_801C39C0();
+     Ground_801C3BB4();
+     grOp_804D6A9C = NULL;
++#ifdef MU_NATIVE
++    {
++        /* Stage Builder fork: Dream Land is a backdrop host. On its base stage the live pool is map gobj 0, whose
++         * collision this stage's code neither binds nor re-syncs (stagebuilder_fork/sb_base.c). */
++        extern void sb_attach_runtime_host(int mover_map_id, int host, unsigned flags);
++        sb_attach_runtime_host(0, 2, 3u);
++    }
++#endif
+ }
+ 
+ void grOldPupupu_80210884(void) {}
 diff --git a/src/melee/gr/ground.c b/src/melee/gr/ground.c
 index 7bd89cc..d3e7055 100644
 --- a/src/melee/gr/ground.c
@@ -146,6 +197,38 @@ index 7bd89cc..d3e7055 100644
      for (i = 0; i < count; i++) {
          if (param->stkind == stkind) {
              s32 j;
+diff --git a/src/melee/gr/grstory.c b/src/melee/gr/grstory.c
+index f14f2c9..f9b2176 100644
+--- a/src/melee/gr/grstory.c
++++ b/src/melee/gr/grstory.c
+@@ -79,9 +79,27 @@ void grStory_801E3030(void)
+     grStory_801E30D8(0);
+     grStory_801E30D8(1);
+     grStory_801E30D8(3);
++#ifdef MU_NATIVE
++    {
++        /* Stage Builder fork: no Randall on the base stage (its platform is gone; it would only puff). */
++        extern int sb_base_loaded(void);
++        if (!sb_base_loaded()) {
++            grStory_801E30D8(2);
++        }
++    }
++#else
+     grStory_801E30D8(2);
++#endif
+     Ground_801C39C0();
+     Ground_801C3BB4();
++#ifdef MU_NATIVE
++    {
++        /* Stage Builder fork: Yoshi's Story is a backdrop host. On its base stage the live pool is map gobj 0, whose
++         * collision this stage's code neither binds nor re-syncs (stagebuilder_fork/sb_base.c). */
++        extern void sb_attach_runtime_host(int mover_map_id, int host, unsigned flags);
++        sb_attach_runtime_host(0, 3, 3u);
++    }
++#endif
+ }
+ 
+ void grStory_UnkStage0_OnLoad(void) {}
 diff --git a/src/melee/mn/forward.h b/src/melee/mn/forward.h
 index ef91db0..19f224a 100644
 --- a/src/melee/mn/forward.h
@@ -453,3 +536,101 @@ index 014f5c7..02902cc 100644
          }
  
          {
+diff --git a/libs/dolphin/src/dolphin/gx/GXGeometry.c b/libs/dolphin/src/dolphin/gx/GXGeometry.c
+--- a/libs/dolphin/src/dolphin/gx/GXGeometry.c
++++ b/libs/dolphin/src/dolphin/gx/GXGeometry.c
+@@ -108,11 +108,21 @@
+     gx->bpSent = 0;
+ }
+ 
++#ifdef MU_NATIVE
++/* Stage Builder's Gravity Flip: set while a camera drawn upside down is current (cobj.c), front and back swap. */
++int mu_gx_cull_swap = 0;
++#endif
++
+ void GXSetCullMode(GXCullMode mode)
+ {
+     GXCullMode hwMode;
+ 
+     CHECK_GXBEGIN(0x21D, "GXSetCullMode");
++#ifdef MU_NATIVE
++    if (mu_gx_cull_swap && (mode == GX_CULL_FRONT || mode == GX_CULL_BACK)) {
++        mode = mode == GX_CULL_FRONT ? GX_CULL_BACK : GX_CULL_FRONT;
++    }
++#endif
+     switch (mode) {
+     case GX_CULL_FRONT:
+         hwMode = GX_CULL_BACK;
+diff --git a/src/sysdolphin/baselib/cobj.c b/src/sysdolphin/baselib/cobj.c
+--- a/src/sysdolphin/baselib/cobj.c
++++ b/src/sysdolphin/baselib/cobj.c
+@@ -460,17 +460,44 @@
+     return true;
+ }
+ 
++#ifdef MU_NATIVE
++/* Stage Builder's Gravity Flip draws the match camera upside down: a camera with MU_COBJ_FLIP_Y set gets its view
++ * matrix's y row negated (MU_COBJ_FLIPPED: the matrix holds that), and front and back faces swap while it is the
++ * current camera (mu_gx_cull_swap, GXGeometry.c). */
++#include "state.h"
++#define MU_COBJ_FLIP_Y 0x00100000u
++#define MU_COBJ_FLIPPED 0x00200000u
++extern int mu_gx_cull_swap;
++#endif
++
+ void HSD_CObjSetupViewingMtx(HSD_CObj* cobj)
+ {
+     Vec3 eyepos;
+     Vec3 up_vec;
+     Vec3 interest;
++#ifdef MU_NATIVE
++    bool mu_flip = (cobj->flags & MU_COBJ_FLIP_Y) != 0;
++    bool mu_redo = mu_flip != ((cobj->flags & MU_COBJ_FLIPPED) != 0);
++#else
++    bool mu_redo = false;
++#endif
+ 
+-    if (!(cobj->flags & 2) && HSD_CObjMtxIsDirty(cobj)) {
++    if (!(cobj->flags & 2) && (HSD_CObjMtxIsDirty(cobj) || mu_redo)) {
+         HSD_CObjGetEyePosition(cobj, &eyepos);
+         HSD_CObjGetUpVector(cobj, &up_vec);
+         HSD_CObjGetInterest(cobj, &interest);
+         C_MTXLookAt(cobj->view_mtx, &eyepos, &up_vec, &interest);
++#ifdef MU_NATIVE
++        if (mu_flip) {
++            cobj->view_mtx[1][0] = -cobj->view_mtx[1][0];
++            cobj->view_mtx[1][1] = -cobj->view_mtx[1][1];
++            cobj->view_mtx[1][2] = -cobj->view_mtx[1][2];
++            cobj->view_mtx[1][3] = -cobj->view_mtx[1][3];
++            cobj->flags |= MU_COBJ_FLIPPED;
++        } else {
++            cobj->flags &= ~MU_COBJ_FLIPPED;
++        }
++#endif
+         HSD_WObjClearFlags(cobj->eyepos, 2);
+         HSD_WObjClearFlags(cobj->interest, 2);
+         HSD_CObjClearFlags(cobj, 0x40000000);
+@@ -579,6 +606,10 @@
+         HSD_CObjSetupViewingMtx(cobj);
+ #ifdef MU_NATIVE
+         HSD_CObjNativeEmitSemantics(cobj, render_pass);
++        if (mu_gx_cull_swap != ((cobj->flags & MU_COBJ_FLIP_Y) != 0)) {
++            mu_gx_cull_swap = (cobj->flags & MU_COBJ_FLIP_Y) != 0;
++            HSD_StateInvalidate(HSD_STATE_PRIMITIVE); /* the cached cull mode is set again, swapped or not */
++        }
+ #endif
+         return true;
+     }
+@@ -588,6 +619,12 @@
+ {
+     _HSD_ZListSort();
+     _HSD_ZListDisp();
++#ifdef MU_NATIVE
++    if (mu_gx_cull_swap) {
++        mu_gx_cull_swap = 0;
++        HSD_StateInvalidate(HSD_STATE_PRIMITIVE);
++    }
++#endif
+ }
+ 
+ HSD_WObj* HSD_CObjGetInterestWObj(HSD_CObj* cobj)

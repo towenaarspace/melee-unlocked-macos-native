@@ -8,6 +8,11 @@
     <!-- Bailey, as the Windows launcher's sidebar shows her (32 bpp premultiplied, top-down). -->
     <file alias="bailey_cut.bmp">../../../app/bailey_cut.bmp</file>
   </qresource>
+  <qresource prefix="/emotes">
+    <!-- Melee Unlocked's own chat emotes (port/app/emotes, launcher.rc 301 and 302): :walter: and :bailey:. -->
+    <file alias="walter.png">../../../app/emotes/walter.png</file>
+    <file alias="bailey.png">../../../app/emotes/bailey.png</file>
+  </qresource>
   <qresource prefix="/fonts">
     <!-- Barlow (OFL, licenses/barlow-OFL.txt in the release) stands in for Windows' Segoe UI. -->
     <file alias="Barlow-Medium.ttf">../../../runtime/gx/ui_sources/redesigned/assets/fonts/Barlow-Medium.ttf</file>

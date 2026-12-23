@@ -344,6 +344,7 @@ struct Search {
   // the screen drives the lobby through lobby_control (picks, CPUs, rules, Start).
   bool friends_lobby = false;
   std::string lobby_room;
+  std::vector<std::string> locked_rooms;   // codes of the player's room found locked by an old password: host and friend skip them
   std::shared_ptr<lobby::Control> lobby_control;
   // A declared-mode match joined with the queue's ticket while its party home stays parked.
   struct QueuedMatch {

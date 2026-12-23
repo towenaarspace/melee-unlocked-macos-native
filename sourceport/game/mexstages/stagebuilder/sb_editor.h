@@ -53,6 +53,28 @@ typedef enum SbEditorTool {
     SB_TOOL_COUNT = 9,
 } SbEditorTool;
 
+/* The stage a Stage Builder stage is played on (its "host"): the host's own code, backdrop and music, with the
+ * stage's shapes instead of the host's platforms. Battlefield and Final Destination's backdrops are the Stage
+ * Builder's own skies; the others keep the host's backdrop (and its hazards that need no platform: Whispy's wind,
+ * the Shy Guys). The names are
+ * stage.json's "host" values. A release that does not know a host plays a stage on it as Battlefield. */
+typedef enum SbHost {
+    SB_HOST_BATTLEFIELD = 0,
+    SB_HOST_FINAL_DESTINATION = 1,
+    SB_HOST_DREAM_LAND = 2,
+    SB_HOST_YOSHIS_STORY = 3,
+    SB_HOST_FOUNTAIN = 4,
+    SB_HOST_COUNT = 5,
+} SbHost;
+
+/* stage.json's name of host h ("battlefield"), and its label ("Battlefield"); h is taken modulo SB_HOST_COUNT. */
+const char* sb_editor_host_key(unsigned h);
+const char* sb_editor_host_label(unsigned h);
+/* Host h's external stage id (the stage select's: 31 Battlefield, 32 Final Destination, 28 Dream Land, 8 Yoshi's
+ * Story, 2 Fountain of Dreams), and the host whose stage id is `stage` (-1 for none). */
+int sb_editor_host_stage(unsigned h);
+int sb_editor_host_of_stage(int stage);
+
 typedef enum SbStagePreset {
     SB_PRESET_STARTER = 0,
     SB_PRESET_BATTLEFIELD = 1,
@@ -60,7 +82,8 @@ typedef enum SbStagePreset {
     SB_PRESET_YOSHIS_STORY = 3,
     SB_PRESET_POKEMON_STADIUM = 4,
     SB_PRESET_FOUNTAIN = 5,
-    SB_PRESET_COUNT = 6,
+    SB_PRESET_DREAM_LAND = 6,
+    SB_PRESET_COUNT = 7,
 } SbStagePreset;
 
 typedef enum SbMenuPage {
@@ -121,7 +144,7 @@ typedef struct SbEdObject {
 
 typedef struct SbEdDoc {
     char       name[24];
-    uint8_t    host;         /* 0 battlefield, 1 finaldestination */
+    uint8_t    host;         /* SbHost: 0 battlefield, 1 finaldestination, 2 dreamland, ... (SB_HOST_COUNT) */
     uint8_t    music;        /* 0..11 */
     uint8_t    light;        /* 0..7 preset */
     uint8_t    bg_count;     /* 1..3 */
@@ -339,6 +362,8 @@ SB_API bool sb_editor_export_named(const SbEditor* ed);
  * of stage.json and meta.json (and an optional preview.png), nothing else, a format_version the game knows, and a
  * stage.json of at most SB_IMPORT_MAX_JSON bytes. */
 #define SB_IMPORT_DIR "Mods/StageBuilder/imports"
+/* Stages the player downloaded from the launcher, and the base stages some of them need (sb_base.c). */
+#define SB_LIBRARY_DIR "Mods/StageBuilder/library"
 #define SB_IMPORT_MAX_JSON 32000
 /* The .sbstage files in dir, sorted by name, up to max: their file names into names (SB_IMPORT_NAME each, the
  * extension dropped when it would not fit). Returns how many, 0 when the folder is missing. */

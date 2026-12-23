@@ -46,6 +46,31 @@ int main() {
   auto listed = declaration; listed["stages"] = {2, 3, 8}; CHECK(read_friends_declaration(listed, &parsed));
   CHECK(friends_declaration_json(parsed) == listed);
   invalid = declaration; invalid["stages"] = {3, 3}; CHECK(!read_friends_declaration(invalid, nullptr));
+  // The Create room dialog's privacy wins over public yes/no; Friends is YouGame's default, never invite only.
+  CHECK(f::create_visibility(0, false) == 1 && f::create_visibility(1, false) == -1 && f::create_visibility(2, true) == 0);
+  CHECK(f::create_visibility(-1, true) == 1 && f::create_visibility(-1, false) == 0);
+  {   // a public room has a new code each time: the host's own code still leads there
+    namespace c = yougame::friends_room_contract;
+    const std::string home = c::home_room("FOX#779");
+    const auto view = [](const char* room, const char* host, const char* mode, const char* in) {
+      return nlohmann::json{{"friends", nlohmann::json::array()},
+        {"players", {{{"name", "Fox"}, {"code", "FOX#779"}, {"room", in}}, {{"name", "Falco"}, {"code", "FAL#1"}, {"room", ""}}}},
+        {"rooms", {{{"code", room}, {"host", host}, {"native_mode", mode}}}}};
+    };
+    CHECK(f::listed_room_of_home(view("newroom12345", "Fox", "ffa", ""), home) == "newroom12345");
+    CHECK(f::listed_room_of_home(view("newroom12345", "", "ffa", "newroom12345"), home) == "newroom12345");
+    CHECK(f::listed_room_of_home(view("newroom12345", "Falco", "ffa", ""), home).empty());        // someone else's room
+    CHECK(f::listed_room_of_home(view("m0abcdefghjk", "Fox", "mu-launcher", ""), home).empty());  // held by the launcher
+    CHECK(f::listed_room_of_home(view("newroom12345", "Fox", "ffa", ""), "newroom12345").empty()); // not a player's own code
+    auto two = view("newroom12345", "Fox", "ffa", "");
+    two["rooms"].push_back({{"code", "otherroom123"}, {"host", "Fox"}, {"native_mode", "ffa"}});
+    CHECK(f::listed_room_of_home(two, home).empty());                                             // two fit: no guess
+    auto told = view("newroom12345", "", "ffa", "");                                              // shared by its host's launcher
+    told["rooms"][0]["home"] = home;
+    CHECK(f::listed_room_of_home(told, home) == "newroom12345");
+    CHECK(f::listed_room_of_home(told, c::home_room("FOX#780")).empty());
+    CHECK(f::listed_room_of_home(nlohmann::json(), home).empty());
+  }
   CHECK(!f::lobby_v2_hold(key).count("public"));
   CHECK(f::lobby_v2_hold(key, 0)["public"] == false && f::lobby_v2_hold(key, 1)["public"] == true);
   CHECK(f::lobby_v2_hold(key, -1, {}, "doubles")["mode"] == "doubles");

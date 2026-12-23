@@ -2071,7 +2071,7 @@ yougame::added_fighters::Message local_fighters(const yougame::lobby::Plan& plan
   const yougame::lobby::Pick frozen = plan.port[(size_t)plan.local_port].pick;
   std::lock_guard<std::mutex> lk(g_posted_mutex);
   for (auto it = g_posted_picks.rbegin(); it != g_posted_picks.rend(); ++it) {
-    if (it->room != frozen) continue;
+    if (it->room.ch != frozen.ch || it->room.color != frozen.color) continue;   // its team may have changed since
     if (af::added(it->ch)) {
       af::Seat& s = m.seat[m.count++];
       s.port = (uint8_t)plan.local_port;
@@ -3582,6 +3582,60 @@ void heard(int seat, const std::vector<uint8_t>& b) {
 bool is_hand(const std::vector<uint8_t>& b) { return b.size() == 8 && b[0] == 'M' && b[1] == 'U' && b[2] == 'H' && b[3] == 1; }
 }  // namespace room_hands
 
+// The added fighter each seat plays, for the select to draw (the room holds a stand-in, yougame_added_fighters.h):
+// 'M','U','K',1, fighter, costume beside the hand, sent on a change and every 2 s while it stands; 0xFF: none any more.
+// Display only: the match takes its fighters from NP_MSG_MU_FIGHTERS. A game without it refuses the line (chat_wire.h).
+namespace room_fighters {
+std::mutex g_mx;
+struct Shown { int ch = -1, color = 0; uint64_t at = 0; };
+Shown g_seat[6], g_sent;
+bool take(int seat, const std::vector<uint8_t>& b) {
+  if (b.size() != 6 || b[0] != 'M' || b[1] != 'U' || b[2] != 'K' || b[3] != 1) return false;
+  if (seat < 0 || seat >= 6) return true;
+  std::lock_guard<std::mutex> lk(g_mx);
+  if (!mu_lobby_added_ok(b[4], b[5], 0)) { g_seat[seat] = {}; return true; }
+  if (g_seat[seat].ch != b[4]) host::log("added fighters: seat %d plays fighter %d in this room", seat, b[4]);
+  g_seat[seat] = {b[4], b[5], room_hands::now_ms()};
+  return true;
+}
+// The fighter this player's stand-in in the room stands for, ch -1 when it is a pick of its own.
+Shown mine(const yougame::lobby::Pick& room) {
+  std::lock_guard<std::mutex> lk(g_posted_mutex);
+  for (auto it = g_posted_picks.rbegin(); it != g_posted_picks.rend(); ++it)
+    if (it->room.ch == room.ch && it->room.color == room.color) return yougame::added_fighters::added(it->ch) ? Shown{it->ch, it->color, 0} : Shown{};
+  return {};
+}
+// This player's line to send now, empty when there is nothing to say.
+std::vector<uint8_t> line() {
+  Shown me;
+  if (g_friends_lobby.armed && !g_friends_lobby.closed && g_friends_lobby.control) {
+    const auto v = g_friends_lobby.control->view();
+    if (v.known && v.my_seat >= 0 && v.my_seat < yougame::lobby::kSeatsMax && v.state.seats[(size_t)v.my_seat].picked)
+      me = mine(v.state.seats[(size_t)v.my_seat].pick);
+  }
+  const uint64_t t = room_hands::now_ms();
+  std::lock_guard<std::mutex> lk(g_mx);
+  const bool changed = me.ch != g_sent.ch || me.color != g_sent.color;
+  if (!changed && (me.ch < 0 || t - g_sent.at < 2000)) return {};
+  g_sent = {me.ch, me.color, t};
+  return {'M', 'U', 'K', 1, (uint8_t)(me.ch < 0 ? 0xFF : me.ch), (uint8_t)(me.ch < 0 ? 0 : me.color)};
+}
+// The select's view with each stand-in's real fighter.
+void put(const yougame::lobby::Control::View& cv, MuLobbyView* v) {
+  if (!cv.known || (v->mode & MU_LOBBY_M_DOUBLES)) return;
+  const uint64_t t = room_hands::now_ms();
+  for (int i = 0; i < MU_LOBBY_SEATS && i < v->seat_count; ++i) {
+    MuLobbySeat& s = v->seats[i];
+    if (s.kind != MU_LOBBY_KIND_HUMAN || !(s.flags & MU_LOBBY_S_PICKED) || s.pick_ch != yougame::added_fighters::kStandIn || s.pick_color) continue;
+    Shown x;
+    if (i == v->my_seat) x = mine({s.pick_ch, s.pick_color, s.pick_team});
+    else { std::lock_guard<std::mutex> lk(g_mx); if (t - g_seat[i].at < 7000) x = g_seat[i]; }
+    if (x.ch < 0) continue;
+    s.pick_ch = (unsigned char)x.ch; s.pick_color = (unsigned char)x.color;
+  }
+}
+}  // namespace room_fighters
+
 void chat_pump() {
   static const NetplayClient* seen = nullptr;
   static uint32_t serial = 0;
@@ -3699,6 +3753,7 @@ void chat_pump() {
       for (const auto& l : select_room::take()) {
         if (l.generation != g_lobby_arm || l.scope != party_room) continue;
         if (room_hands::is_hand(l.bytes)) { room_hands::heard(l.seat, l.bytes); continue; }
+        if (room_fighters::take(l.seat, l.bytes)) continue;
         if (l.bytes.size() == 5 && l.bytes[0] == 'M' && l.bytes[1] == 'U' && l.bytes[2] == 'E' && l.bytes[3] == 1) {
           walter_egg::remote_code(l.bytes[4], ("s" + std::to_string(l.seat)).c_str());
           continue;
@@ -3723,6 +3778,7 @@ void chat_pump() {
     const auto room_lines = yougame::lobby_chat_take(&received_room);
     for (const auto& l : room_lines) {
       if (room_hands::is_hand(l.bytes)) { room_hands::heard(l.seat, l.bytes); continue; }
+      if (room_fighters::take(l.seat, l.bytes)) continue;
       if (l.bytes.size() == 5 && l.bytes[0] == 'M' && l.bytes[1] == 'U' && l.bytes[2] == 'E' && l.bytes[3] == 1) {
         walter_egg::remote_code(l.bytes[4], ("r" + l.id).c_str());
         continue;
@@ -3749,6 +3805,11 @@ void chat_pump() {
                                       (uint8_t)((y >> 8) & 0xFF), (uint8_t)(y & 0xFF)};
       if (!yougame::lobby_chat_room(nullptr)) select_room::send(m); else yougame::lobby_chat_send(m);
       room_hands::g_sent_x = x; room_hands::g_sent_y = y; room_hands::g_sent_at = t;
+    }
+  }
+  if (lobby_chat) {   // the added fighter this player's stand-in stands for (room_fighters)
+    if (const std::vector<uint8_t> m = room_fighters::line(); !m.empty()) {
+      if (!yougame::lobby_chat_room(nullptr)) select_room::send(m); else yougame::lobby_chat_send(m);
     }
   }
   if (const int egg = walter_egg::take_announce()) {   // owner 12-05: everyone online sees it, once per player
@@ -4463,7 +4524,7 @@ void typed_join_tick() {
   std::string here = !view.room.empty() ? view.room : !lobby.room.empty() ? lobby.room : yougame::friends::lobby.room();
   for (char& c : here) c = (char)std::tolower((unsigned char)c);
   const std::string expected = t.at_home ? home : t.room;
-  if (!yougame::friends_room_contract::same_admission_home(here, expected, yougame::friends_lobby_compatibility())) {
+  if (!yougame::friends_room_contract::same_admission_home(here, expected, yougame::friends_lobby_compatibility(), yougame::build_version())) {
     // Somewhere else on the player's own choice (they left, joined another): this entry is done.
     if (!here.empty() && t.since) stop();
     return;
@@ -5237,6 +5298,7 @@ static bool lobby_command(const uint8_t* p, uint32_t n, std::vector<uint8_t>& q)
     flags.note = lobby.note;
     flags.note_seq = lobby.note_seq;
     MuLobbyView v = lb::screen_view(cv, flags);
+    room_fighters::put(cv, &v);
     v.flags |= MU_LOBBY_F_BETA;   // the room screen's Rules, Lobby, Controls and invites: for everyone since 12-20 (the owner's picks)
     // Six doors only once seat 5 or 6 is taken (owner 12-05: the room opens with four), as the select builds them.
     g_six_door_lobby.store(v.seat_count == MU_LOBBY_SEATS && !(v.mode & MU_LOBBY_M_DOUBLES) &&
@@ -5296,7 +5358,14 @@ static bool lobby_command(const uint8_t* p, uint32_t n, std::vector<uint8_t>& q)
       case MU_LOBBY_OP_LOCAL_PICK: post([pick](lb::Session& s) { s.local_pick(pick); }); break;
       case MU_LOBBY_OP_LOCAL_UNPICK: post([](lb::Session& s) { s.local_unpick(); }); break;
       case MU_LOBBY_OP_HOVER: post([pick](lb::Session& s) { s.hover(pick); }); break;
-      case MU_LOBBY_OP_PICK: post([pick](lb::Session& s) { s.pick(pick); }); break;
+      case MU_LOBBY_OP_PICK: {   // a mod's added fighter goes to the room as its stand-in (yougame_added_fighters.h)
+        const lb::Pick room = yougame::added_fighters::room_pick(pick.ch, pick.color, pick.team);
+        note_posted_pick(room, pick.ch, pick.color);
+        if (yougame::added_fighters::added(pick.ch))
+          host::log("added fighters: this player's fighter %d costume %d goes to the room as fighter %d", pick.ch, pick.color, room.ch);
+        post([room](lb::Session& s) { s.pick(room); });
+        break;
+      }
       case MU_LOBBY_OP_UNPICK: post([](lb::Session& s) { s.unpick(); }); break;
       case MU_LOBBY_OP_RULES: {
         lb::Rules r;

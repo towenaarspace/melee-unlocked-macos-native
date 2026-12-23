@@ -69,6 +69,8 @@ BOOL WinHttpSendRequest(HINTERNET request, LPCWSTR headers, DWORD headers_length
                         DWORD optional_length, DWORD total_length, DWORD_PTR context);
 BOOL WinHttpReceiveResponse(HINTERNET request, LPVOID reserved);
 BOOL WinHttpQueryHeaders(HINTERNET request, DWORD level, LPCWSTR name, LPVOID buffer, LPDWORD length, LPDWORD index);
+// Not WinHTTP's: the answer's Date header as unix seconds, 0 when it had none (or the request opened a WebSocket).
+long long WinHttpServerDate(HINTERNET request);
 BOOL WinHttpQueryDataAvailable(HINTERNET request, LPDWORD available);
 BOOL WinHttpReadData(HINTERNET request, LPVOID buffer, DWORD size, LPDWORD read);
 BOOL WinHttpCloseHandle(HINTERNET handle);

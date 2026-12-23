@@ -159,7 +159,7 @@ bool g_tracking = false;
 std::wstring g_toast; ULONGLONG g_toast_until = 0;
 ULONG_PTR g_gdiplus = 0;
 
-enum Act { A_BUILD_MENU, A_PLAYER_MENU, A_ADD_TYPED, A_SIGN_IN, A_STATUS, A_RAIL_ART, A_WATCH_PLAYER, A_NAV, A_PLAY_OFFLINE, A_QUEUE, A_JOIN_CODE, A_CREATE, A_ROOM, A_WATCH, A_RAIL_TAB, A_ELO, A_TOOL, A_ME, A_MY_MAIN, A_LEAVE_ROOM, A_PLAY_LISTED, A_JOIN_PARTY, A_COPY_ROOM, A_PARTY_INVITE, A_PARTY_START,
+enum Act { A_BUILD_MENU, A_PLAY_MENU, A_PLAYER_MENU, A_ADD_TYPED, A_SIGN_IN, A_STATUS, A_RAIL_ART, A_WATCH_PLAYER, A_NAV, A_PLAY_OFFLINE, A_QUEUE, A_JOIN_CODE, A_CREATE, A_ROOM, A_WATCH, A_RAIL_TAB, A_ELO, A_TOOL, A_ME, A_MY_MAIN, A_LEAVE_ROOM, A_PLAY_LISTED, A_JOIN_PARTY, A_COPY_ROOM, A_PARTY_INVITE, A_PARTY_START,
            A_CHAT_TIMES, A_PMENU_CLOSE, A_PMENU_KEEP, A_PMENU_ITEM,
            A_DM_TAB, A_DM_FOCUS, A_DM_CLOSE, A_DM_STYLE, A_DM_ADD, A_DM_SEND, A_DM_JOIN, A_CHAT_PARTY, A_CHAT_RAIL_KEEP,
            A_DM_PICK, A_DM_PICK_ITEM, A_DM_PICK_KEEP, A_DM_DRAG, A_SPLIT,
@@ -645,6 +645,7 @@ void sparkline(HDC dc, const std::vector<int>& v, double x, double y, double w, 
   Gdiplus::Pen pen(gc(c), (float)(1.6 * k)); pen.SetLineJoin(Gdiplus::LineJoinRound); g.DrawLines(&pen, pts.data(), (INT)pts.size());
 }
 
+std::function<bool()> g_play_has; std::function<std::wstring()> g_play_name; std::function<void(POINT)> g_play_open;   // set_play_menu
 void beta_play_page(HDC dc, const launcher::yglobby::Data& d, double bottom);   // launcher_skin_beta.inl
 double beta_party(HDC dc, const launcher::yglobby::Data& d, double x0, double y);
 double beta_rail_chat_height();
@@ -657,7 +658,23 @@ void play_page(HDC dc, const launcher::yglobby::Data& d, double bottom) {
     dot(dc, tx0 + 3.5, 45, 7, kOk); tx(dc, fill(d.online == 1 ? L"{} player in-game" : L"{} players in-game", std::to_wstring(d.online)), tx0 + 13, 36.5, g_f13, P.text2);
   }
   // The main way in: Melee itself (every mode, online too, from its own menus), as big as the page's heading.
-  { const double w = std::max(190.0, mw(dc, L"Play Melee", 26) * 96.0 / dpi() + 48); frame_button(dc, page_right() - w, 20, w, 44, L"Play Melee", 26, A_PLAY_OFFLINE, 0, busy); }
+  // With a mod disc installed an arrow beside it picks what it starts, and the button says so ("Play Akaneia").
+  {
+    const bool arrow = g_play_has && g_play_has();
+    const std::wstring disc = arrow && g_play_name ? g_play_name() : std::wstring();
+    std::wstring name = disc, label = disc.empty() ? std::wstring(L"Play Melee") : fill(L"Play {}", name);
+    const double most = 300;
+    while (name.size() > 4 && mw(dc, label.c_str(), 26) * 96.0 / dpi() + 48 > most) { name.pop_back(); while (!name.empty() && name.back() == L' ') name.pop_back(); label = fill(L"Play {}", name + L"..."); }
+    const double w = std::max(190.0, mw(dc, label.c_str(), 26) * 96.0 / dpi() + 48), side = arrow ? 40 : 0;
+    frame_button(dc, page_right() - side - w, 20, w, 44, label, 26, A_PLAY_OFFLINE, 0, busy);
+    if (arrow) {
+      frame_button(dc, page_right() - 36, 20, 36, 44, L"", 26, A_PLAY_MENU, 0, busy);
+      const double k = dpi() / 96.0, cx = (page_right() - 18) * k, cy = 42 * k;
+      const Gdiplus::PointF tip[3] = {{(float)(cx - 6 * k), (float)(cy - 3 * k)}, {(float)(cx + 6 * k), (float)(cy - 3 * k)}, {(float)cx, (float)(cy + 4 * k)}};
+      Gdiplus::Graphics g(dc); g.SetSmoothingMode(Gdiplus::SmoothingModeAntiAlias);
+      Gdiplus::SolidBrush brush(gc(busy ? RGB(150, 150, 160) : RGB(255, 255, 255))); g.FillPolygon(&brush, tip, 3);
+    }
+  }
   // the queues and your rank
   fill_box(dc, 244, 80, page_right() - 244, 130, 10, P.raised);
   const wchar_t* q[3] = {L"Play unranked", L"Play ranked", L"Play 2v2"};
@@ -1442,6 +1459,7 @@ void act(int a, int arg) {
       InvalidateRect(g_window, nullptr, FALSE);
       return;
     case A_BUILD_MENU: if (g_cb.build_menu) g_cb.build_menu(); break;
+    case A_PLAY_MENU: if (g_play_open) { const RECT r = R(page_right() - 36, 20, 36, 44); POINT at{r.right, r.bottom + 2}; ClientToScreen(g_window, &at); g_play_open(at); } return;
     case A_CHAT_TIMES: g_chat_times = !g_chat_times; break;
     case A_PMENU_CLOSE: g_pmenu = -1; break;
     case A_PMENU_KEEP: return;
@@ -1923,6 +1941,9 @@ void hide() {
 }
 bool shown() { return g_window && IsWindowVisible(g_window); }
 void repaint() { if (g_window) InvalidateRect(g_window, nullptr, FALSE); }
+void set_play_menu(std::function<bool()> has, std::function<std::wstring()> name, std::function<void(POINT)> open) {
+  g_play_has = std::move(has); g_play_name = std::move(name); g_play_open = std::move(open);
+}
 void set_busy(std::function<bool()> busy) { g_cb.busy = std::move(busy); repaint(); }
 void set_beta_switch(std::function<void()> toggle) { g_beta_toggle = std::move(toggle); repaint(); }
 bool dismiss_create() {

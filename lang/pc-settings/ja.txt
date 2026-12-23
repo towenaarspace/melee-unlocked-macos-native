@@ -1871,3 +1871,5 @@ On the Friends lobby's select, each player with voice chat on: green while they 
 Your replays keep the match's voice chat (a .voice file beside the replay), and it plays\nwith the replay. Only on your PC; delete the .voice file to remove it. = リプレイに試合のボイスチャットを保存し(リプレイの隣の .voice ファイル)、\nリプレイと一緒に再生します。自分の PC のみ。削除するには .voice ファイルを消してください。
 Players in this match = この試合のプレイヤー
 Mute %s (P%d)%s = %s をミュート (P%d)%s
+SEND LOGS SO HERO OR SEIMY CAN FIX THE BUGS = ログを送信（HERO または SEIMY が不具合を直します）
+Opens a box for a short note. Nothing is sent until you press Send. = 短いメモを書く画面を開きます。送信を押すまで何も送られません。

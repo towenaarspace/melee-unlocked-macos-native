@@ -3,7 +3,9 @@
 #pragma once
 
 #include <cstdint>
+#include <algorithm>
 #include <string>
+#include <vector>
 #include "yougame_lobby_wire.h"
 
 namespace yougame::friends_room_contract {
@@ -98,10 +100,36 @@ inline std::string admission_home(const std::string& home, const std::string& lo
   return lobby_key.empty() ? std::string() : keyed_home_room(home, lobby_key + ":lp1:" + declaration_fingerprint());
 }
 
+// 12-22 ("we cant connect no matter what we do"): YouGame keeps a room with the kind of build that first opened it. The
+// releases it knows share one kind; a version it does not know yet (the first minutes after a release) is a kind of its
+// own, and either refuses the other's rooms with lobby_mismatch, for good. A player's own room and its one copy could both be
+// held that way. So there are more, tried in this order by the host and by a friend who typed the host's code: two
+// builds of one kind are refused by the same rooms and open the same one. The last is this version's alone.
+inline std::vector<std::string> admission_copies(const std::string& home, const std::string& lobby_key,
+                                                 const std::string& version) {
+  std::vector<std::string> out;
+  for (const std::string& key : {lobby_key, lobby_key + ":2", lobby_key + ":3", lobby_key + ":v" + version})
+    if (std::string room = lobby_key.empty() ? std::string() : admission_home(home, key); !room.empty()) out.push_back(std::move(room));
+  return out;
+}
+
+// The first code of the player's room that is not one of `skip` (locked by an old password), "" when none is left. Host and
+// friend are refused by the same codes, so they skip to the same one.
+inline std::string open_admission_room(const std::string& home, const std::string& lobby_key, const std::string& version,
+                                       const std::vector<std::string>& skip) {
+  std::vector<std::string> all = admission_copies(home, lobby_key, version);
+  all.insert(all.begin(), home);
+  for (const std::string& room : all)
+    if (std::find(skip.begin(), skip.end(), room) == skip.end()) return room;
+  return {};
+}
+
 inline bool same_admission_home(const std::string& actual, const std::string& requested,
-                                const std::string& lobby_key) {
+                                const std::string& lobby_key, const std::string& version = {}) {
   if (actual.empty() || requested.empty()) return false;
-  return actual == requested || actual == admission_home(requested, lobby_key);
+  if (actual == requested) return true;
+  for (const std::string& copy : admission_copies(requested, lobby_key, version)) if (actual == copy) return true;
+  return false;
 }
 
 }  // namespace yougame::friends_room_contract

@@ -198,6 +198,9 @@ std::string g_notes_seen;   // launcher.ini notesseen=: the version whose What's
 std::string g_mod_launch_iso, g_mod_launch_key, g_mod_launch_engine, g_mod_launch_kind;
 bool g_launcher_test = std::getenv("MELEE_LAUNCHER_TEST") != nullptr;
 namespace mod_manager { std::string summary(); void test_get();
+  struct PlayDisc { std::string key, name; bool on = false; };   // an installed mod disc the Play button can start
+  std::vector<PlayDisc> play_discs(const std::string& selected);
+  void choose_play_disc(const std::string& selected, const std::string& key);
   bool disc_for_play(const std::string& selected, std::string* iso, std::string* key, std::string* kind, std::string* engine); }
 void start_game();
 std::string static_recomp_exe();
@@ -2162,7 +2165,7 @@ std::string lobby_view_json() {
                      {"rules", narrow(r.rules)}, {"players", r.players}, {"size", r.size}, {"in_game", r.in_game},
                      {"native_mode", narrow(r.native_mode)}, {"supported", r.supported},
                      {"members", members}, {"room_attributes", r.attributes}, {"friend", by_friend},
-                     {"locked", launcher::yglobby::room_locked(narrow(r.code))}});
+                     {"home", narrow(r.home)}, {"locked", launcher::yglobby::room_locked(narrow(r.code))}});
   }
   // NC3: every player online, friends first, with where they are and their rank (the rail's list, at most 200)
   nlohmann::json players = nlohmann::json::array();
@@ -3622,6 +3625,16 @@ LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             else if (op == "gamecheck") log_line("test: a game of this install is %srunning (by process)", game_process_running() ? "" : "not ");   // tests
             else if (op == "crash") { volatile int* nowhere = nullptr; *nowhere = 1; }   // tests: the launcher's crash file
             else if (op == "capture") { std::string n; ss >> n; SendMessageW(g_main, WM_APP + 73, 0, (LPARAM)new std::string(n + ".bmp")); }
+            else if (op == "playpick") {   // the Play button's arrow: "melee", or the first disc whose name starts with this
+              std::string want; ss >> want;
+              const std::string engine = g_engine == ENGINE_SOURCE ? "source" : "recomp";
+              std::string key;
+              for (const auto& disc : mod_manager::play_discs(engine)) {
+                log("  play disc " + disc.name + (disc.on ? " (on)" : " (off)"));
+                if (want != "melee" && disc.name.rfind(want, 0) == 0) key = disc.key;
+              }
+              mod_manager::choose_play_disc(engine, key);
+            }
             else if (op == "look") { int l = 0; ss >> l; SendMessageW(g_main, WM_APP + 74, l, 0); Sleep(500); }
             else if (op == "size") {   // the client area becomes w x h (96 dpi px), as a player dragging the border
               int w = 0, h = 0; ss >> w >> h; RECT r{0, 0, MulDiv(w, g_dpi, 96), MulDiv(h, g_dpi, 96)};
@@ -4174,6 +4187,11 @@ LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
           PostMessageW(g_main, WM_APP_YOUGAME, 0, 0);
         }).detach();
       }
+      for (const auto& note : launcher::yougame::take_public_notes()) log_line("yougame: %s", note.c_str());
+      for (const auto& note : launcher::yglobby::listing_notes()) {
+        log_line("%s", note.log.c_str());
+        if (note.missing) launcher::skin::toast_text(L"YouGame's own list leaves your room out, so your launcher shares it. Players see it on 1.1.6 or newer.");
+      }
       replay_live_tick();   // "Watch live": opens a new broadcast game as it appears
       if (g_launcher_test && std::getenv("MELEE_LAUNCHER_TEST_ROOM")) {
         static bool opened = false;
@@ -4550,6 +4568,34 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR cmdline, int show) {
   launcher::skin::set_play_listed(play_yougame_on);   // YouGame has not listed this release: its button
   if (launcher::beta::kShips) launcher::skin::set_beta_switch([] { toggle_lobby_beta(); });
   launcher::skin::set_sb_downloads_switch(g_sb_downloads, [] { toggle_sb_downloads(); });
+  // The Play button's arrow (Bee 12-22): normal Melee or an installed mod disc, kept as the Mods page's own switch.
+  static const auto play_engine = [] { return std::string(g_engine == ENGINE_SOURCE ? "source" : "recomp"); };
+  launcher::skin::set_play_menu([] { return !vanilla_active() && !mod_manager::play_discs(play_engine()).empty(); },
+                                [] {   // exactly what start_game would pick
+                                  std::string iso, key, kind, engine;
+                                  if (vanilla_active() || !mod_manager::disc_for_play(play_engine(), &iso, &key, &kind, &engine)) return std::wstring();
+                                  for (const auto& disc : mod_manager::play_discs(play_engine())) if (disc.key == key) return widen(disc.name);
+                                  return std::wstring();
+                                },
+                                [](POINT at) {
+                                  const auto discs = mod_manager::play_discs(play_engine());
+                                  const auto on = std::count_if(discs.begin(), discs.end(), [](const mod_manager::PlayDisc& d) { return d.on; });
+                                  HMENU m = CreatePopupMenu();
+                                  AppendMenuW(m, MF_STRING | MF_GRAYED, 0, launcher::lang::txw(L"Play starts").c_str());
+                                  AppendMenuW(m, MF_STRING | (on != 1 ? MF_CHECKED : 0), 1, L"Melee");
+                                  for (size_t i = 0; i < discs.size(); ++i) {
+                                    std::wstring name = widen(discs[i].name);
+                                    for (size_t p = 0; (p = name.find(L'&', p)) != std::wstring::npos; p += 2) name.insert(p, 1, L'&');
+                                    AppendMenuW(m, MF_STRING | (on == 1 && discs[i].on ? MF_CHECKED : 0), 10 + i, name.c_str());
+                                  }
+                                  AppendMenuW(m, MF_SEPARATOR, 0, nullptr);
+                                  AppendMenuW(m, MF_STRING, 2, launcher::lang::txw(L"All mods...").c_str());
+                                  const int pick = TrackPopupMenu(m, TPM_RETURNCMD | TPM_RIGHTBUTTON | TPM_RIGHTALIGN, at.x, at.y, 0, g_main, nullptr);
+                                  DestroyMenu(m);
+                                  if (pick == 2) { HoldDrawing hold; mod_manager::open(); launcher::skin::compact(4); }
+                                  else if (pick == 1) mod_manager::choose_play_disc(play_engine(), std::string());
+                                  else if (pick >= 10 && (size_t)(pick - 10) < discs.size()) mod_manager::choose_play_disc(play_engine(), discs[(size_t)(pick - 10)].key);
+                                });
   launcher::skin::set_busy([] { return g_playing || g_building || g_launch_after_compat || GetTickCount64() < g_start_pressed_until; });   // its Play buttons dark meanwhile
   launcher::yglobby::set_playing_probe(playing_now_character);   // "playing now" beside you in everyone's list
   launcher::yglobby::set_sign_in([] { yougame_connect(); });   // Add a friend while signed out: no browser

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #include "SkinCanvas.h"
 #include "LobbyPaint.h"
+#include "ChatText.h"
 #include "MeleeText.h"
 #include "SwiftChat.h"
 #include "Theme.h"
@@ -16,6 +17,7 @@
 #include <QLineEdit>
 #include <QMouseEvent>
 #include <QPainter>
+#include <QPointer>
 #include <QStackedWidget>
 #include <QTimer>
 #include <QWheelEvent>
@@ -144,6 +146,7 @@ void SkinCanvas::set_state(const skin::State& state) {
                       state.rail_chat_h != state_.rail_chat_h || state.chat_embedded != state_.chat_embedded;
   const QString search = state_.search;
   const int rail_skip = state_.rail_skip, list_skip = layout ? 0 : state_.list_skip;
+  const double chat_scroll = state_.chat_scroll;
 #ifdef __APPLE__
   // Painting is queued. A click in the meantime must never select a
   // different room or turn a Watch button into a Join.
@@ -169,6 +172,7 @@ void SkinCanvas::set_state(const skin::State& state) {
   state_.search = search;   // the boxes and the wheel belong to the canvas
   state_.rail_skip = rail_skip;
   state_.list_skip = list_skip;
+  state_.chat_scroll = chat_scroll;
   if (compact()) pages_->setCurrentIndex(state_.nav - 2);
   if (layout) place_children();
   update();
@@ -251,6 +255,7 @@ void SkinCanvas::paintEvent(QPaintEvent*) {
   const double f = scale();
   p.scale(f, f);
   skin::Paint c{p, width() / f, height() / f, hot_act_, hot_arg_, {}};
+  c.R = skin::page_right(c.W);
   const double sw = compact() ? skin::kCompactSidebar : skin::kSidebar;
   // The page: a gradient from page_top down to page over 320 px, then the grain.
   const QRectF page(sw, 0, c.W - sw - (compact() ? 0 : skin::kRail), c.H);
@@ -272,7 +277,7 @@ void SkinCanvas::paintEvent(QPaintEvent*) {
     if (state_.nav == 0) {
       melee_text::draw(p, L10(QStringLiteral("Play")), 244, 24.1, 46, Qt::white, 0, 12);
       const double w = std::max(190.0, melee_text::width(L10(QStringLiteral("Play Melee")), 26) + 48);
-      skin::frame_button(c, 964 - w, 20, w, 44, L10(QStringLiteral("Play Melee")), 26, skin::A_PLAY_OFFLINE, 0, state_.busy);
+      skin::frame_button(c, c.R - w, 20, w, 44, L10(QStringLiteral("Play Melee")), 26, skin::A_PLAY_OFFLINE, 0, state_.busy);
       skin::paint_play_lobby(c, state_, bottom, &code_box, &chat_box);
     } else {
 #ifdef __APPLE__
@@ -288,6 +293,10 @@ void SkinCanvas::paintEvent(QPaintEvent*) {
     skin::paint_toast(c, state_.toast);
   }
   hits_ = c.hits;
+  chat_area_ = c.chat_area;
+  pick_button_ = c.pick_button;
+  chat_scroll_max_ = c.chat_scroll_max;
+  if (state_.chat_scroll > chat_scroll_max_) { state_.chat_scroll = chat_scroll_max_; update(); }
   // The name tags move (Windows: a 50 ms timer while one is on screen): the next frame comes only while one is shown.
   if (skin::take_tag_shown()) QTimer::singleShot(50, this, qOverload<>(&QWidget::update));
 }
@@ -343,6 +352,8 @@ void SkinCanvas::mousePressEvent(QMouseEvent* e) {
 #endif
   if (const skin::Hit* h = hit_at(e->position())) {
     const int act = h->act, arg = h->arg;
+    if (act == skin::A_CHAT_NEWEST) { state_.chat_scroll = 0; update(); return; }   // the chat's own: back to the latest
+    if (act == skin::A_PICK) { open_picker(); return; }
     if (on_act_) on_act_(act, arg);
   }
 }
@@ -350,12 +361,28 @@ void SkinCanvas::mousePressEvent(QMouseEvent* e) {
 void SkinCanvas::wheelEvent(QWheelEvent* e) {
   if (compact()) return;
   const QPointF m = e->position() / scale();
+  if (chat_area_.contains(m)) {   // the public chat: 48 units a notch, never past the oldest line or below the newest
+    const double before = state_.chat_scroll;
+    state_.chat_scroll = std::clamp(state_.chat_scroll + e->angleDelta().y() * 48.0 / 120, 0.0, std::max(0.0, chat_scroll_max_));
+    if (state_.chat_scroll != before) update();
+    return;
+  }
   const int rows = -e->angleDelta().y() / 40;   // three rows a notch
   if (!rows) return;
   if (m.x() >= width() / scale() - skin::kRail) state_.rail_skip = std::max(0, state_.rail_skip + rows);
   else state_.list_skip = std::max(0, state_.list_skip + rows);
   update();
 }
+double SkinCanvas::page_right_px() const { return skin::page_right(width() / scale()) * scale(); }
+
+// The public chat's emoji button: the picker above it, its picks typed into the chat box.
+void SkinCanvas::open_picker() {
+  const double f = scale();
+  const QPoint anchor = mapToGlobal(QPoint(int(pick_button_.right() * f), int(pick_button_.top() * f)));
+  QPointer<QLineEdit> box(chat_);
+  chat_text::open_picker(this, anchor, [box](const QString& add) { if (box) box->insert(add); });
+}
+
 QString SkinCanvas::take_code() {
   const QString t = code_->text().trimmed();
   return t;

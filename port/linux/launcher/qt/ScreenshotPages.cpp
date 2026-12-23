@@ -64,7 +64,7 @@ void start(QWidget* window, const QString& dir) {
   run->clock.start();
   struct Page { int nav; const char* name; int wait_ms; };
   static const Page kPages[] = {{0, "play", 800}, {1, "spectate", 800}, {2, "game", 500},
-                                {3, "replays", 3000}, {4, "mods", 3000}, {5, "build", 500}};
+                                {3, "replays", 3000}, {4, "mods", 3000}, {5, "build", 500}, {6, "leaderboard", 800}};
   auto finish = [run] {
     const auto y = core::yougame::state();
     const auto lobby = core::yglobby::current();

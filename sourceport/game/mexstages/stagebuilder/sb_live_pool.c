@@ -32,6 +32,8 @@ typedef struct PoolWriter {
     bool ledges;     /* the shape being written is solid (any type) with ledges on */
     uint8_t solidity; /* SbSolidity of the shape being written (SB_SOLID_FULL for drafts and markers) */
     uint32_t tint;    /* colour of the slots being written (0: the plain material) */
+    bool far_half;   /* the triangle being written is a rectangle's second half */
+    float lift;      /* the shape's place in the order, as a step towards the camera (SB_POOL_Z_STEP) */
 } PoolWriter;
 
 static void put_one_way(PoolWriter* pw, bool outline, uint16_t idx, bool coll) {
@@ -90,6 +92,7 @@ static void put_right_tri(PoolWriter* pw, float px, float py, float ux, float uy
     if (su < 0.01f || sv < 0.01f) return;
     uint16_t slot = pw->tri_used++;
     pw->ops->set_tri_transform(pw->ctx, slot, px, py, su, sv, atan2f(uy, ux), true);
+    if (pw->ops->set_tri_far_half) pw->ops->set_tri_far_half(pw->ctx, slot, pw->far_half);
     if (pw->ops->set_slot_texture) pw->ops->set_slot_texture(pw->ctx, true, slot, pw->texture);
     put_depth(pw, true, slot);
 }
@@ -114,6 +117,14 @@ static void put_triangle(PoolWriter* pw, const float a[2], const float b[2], con
     float ax = top[0] - hx, ay = top[1] - hy;
     put_right_tri(pw, hx, hy, s0[0] - hx, s0[1] - hy, ax, ay);
     put_right_tri(pw, hx, hy, s1[0] - hx, s1[1] - hy, ax, ay);
+}
+
+/* A rectangle with corners q[0..3] in order: two right triangles, at q[0] and q[2] (half what put_fill takes). */
+static void put_rect(PoolWriter* pw, const float q[4][2]) {
+    put_right_tri(pw, q[0][0], q[0][1], q[1][0] - q[0][0], q[1][1] - q[0][1], q[3][0] - q[0][0], q[3][1] - q[0][1]);
+    pw->far_half = true;
+    put_right_tri(pw, q[2][0], q[2][1], q[1][0] - q[2][0], q[1][1] - q[2][1], q[3][0] - q[2][0], q[3][1] - q[2][1]);
+    pw->far_half = false;
 }
 
 static float tri_cross(const float a[2], const float b[2], const float c[2]) {
@@ -345,6 +356,62 @@ static void animate(const SbEdShape* s, uint32_t frame, float pend_angle, float*
         *rot += ang;
         return;
     }
+    if (s->behav_kind == SB_BH_SEESAW || s->behav_kind == SB_BH_BRIDGE || s->behav_kind == SB_BH_CRUMBLE ||
+        s->behav_kind == SB_BH_SAND || s->behav_kind == SB_BH_CRATER) {
+        /* tilted about its own centre by the angle its behaviour reached (a bridge plank also moves by its offset,
+         * a worn crumble tumbles as it falls) */
+        float ang = pend_angle;
+        if (!(ang == ang) || ang > 2.0f || ang < -2.0f) ang = 0.0f; /* the engine keeps it within its stops */
+        *rot += ang;
+        return;
+    }
+    if (s->behav_kind == SB_BH_PORTAL) {
+        /* a round or polygon portal turns as it swirls (even pairs one way, odd the other); its mouth stays put */
+        if (s->kind == 2 || s->kind == 4) {
+            int pair = (s->behav_a == s->behav_a && s->behav_a > 0.0f && s->behav_a < 100.0f) ? (int)(s->behav_a + 0.5f) : 0;
+            float a = (float)(frame % 7540u) * SB_PORTAL_SPIN; /* 7540 frames: within float precision, ~60 turns */
+            *rot += (pair & 1) ? -a : a;
+        }
+        return;
+    }
+    if (s->behav_kind == SB_BH_LOG) {
+        /* rolled about its own centre (its bob is its offset) */
+        float ang = pend_angle;
+        if (!(ang == ang) || ang > 3.5f || ang < -3.5f) ang = 0.0f; /* the engine keeps it within a half turn */
+        *rot += ang;
+        return;
+    }
+    if (s->behav_kind == SB_BH_VINE) {
+        /* swung about the middle of its top edge by the angle the engine reached */
+        float ang = pend_angle;
+        if (!(ang == ang) || ang > 3.0f || ang < -3.0f) ang = 0.0f; /* the engine keeps it within 75 degrees either way */
+        float px, py;
+        sb_vine_pivot(*x, *y, s->h, *rot, &px, &py);
+        float c = cosf(ang), sn = sinf(ang), dx = *x - px, dy = *y - py;
+        *x = px + dx * c - dy * sn;
+        *y = py + dx * sn + dy * c;
+        *rot += ang;
+        return;
+    }
+    if (s->behav_kind == SB_BH_TOPPLE) {
+        /* turned about the bottom corner on the side it falls to */
+        float ang = pend_angle;
+        if (!(ang == ang) || ang > 2.0f || ang < -2.0f) ang = 0.0f; /* the engine keeps it within a quarter turn */
+        float px, py;
+        sb_topple_pivot(*x, *y, s->w, s->h, *rot, (s->behav_cw & SB_TOPPLE_FLAG_RIGHT) != 0u, &px, &py);
+        float c = cosf(ang), sn = sinf(ang), dx = *x - px, dy = *y - py;
+        *x = px + dx * c - dy * sn;
+        *y = py + dx * sn + dy * c;
+        *rot += ang;
+        return;
+    }
+    if (s->behav_kind == SB_BH_LOOP) {
+        float dx, dy;
+        sb_loop_offset(s->behav_a, s->behav_b, s->behav_period, frame, &dx, &dy);
+        *x += dx;
+        *y += dy;
+        return;
+    }
     if (s->behav_kind == SB_BH_MOVE) {
         uint32_t period = s->behav_period >= 2u ? s->behav_period : 240u;
         float t = (float)(frame % period) / (float)period;
@@ -352,9 +419,18 @@ static void animate(const SbEdShape* s, uint32_t frame, float pend_angle, float*
         *x += s->behav_a * k;
         *y += s->behav_b * k;
     } else if (s->behav_kind == SB_BH_SPIN) {
-        uint32_t period = s->behav_period >= 2u ? s->behav_period : 360u;
-        float turn = (float)(frame % period) / (float)period * 2.0f * 3.14159265f;
-        *rot += s->behav_cw ? -turn : turn;
+        float turn = sb_spin_turn(s->behav_period, s->behav_cw, frame);
+        *rot += turn;
+        /* about a shared pivot (behav_a, behav_b from the centre; 0, 0 = the centre): the centre goes round it too */
+        float ax = s->behav_a, ay = s->behav_b;
+        if (!(ax == ax) || !(ay == ay) || ax > SB_SPIN_PIVOT_MAX || ax < -SB_SPIN_PIVOT_MAX ||
+            ay > SB_SPIN_PIVOT_MAX || ay < -SB_SPIN_PIVOT_MAX) ax = ay = 0.0f;
+        if (ax != 0.0f || ay != 0.0f) {
+            float c = cosf(turn), sn = sinf(turn);
+            float px = *x + ax, py = *y + ay;
+            *x = px + (-ax) * c - (-ay) * sn;
+            *y = py + (-ax) * sn + (-ay) * c;
+        }
     }
 }
 
@@ -378,16 +454,89 @@ static void put_rope(PoolWriter* pw, const SbEdShape* s, float ox, float oy, flo
     pw->tint = tint;
 }
 
+/* A bridge plank's rope rail: a strip SB_POOL_RAIL_HEIGHT above its top, and a post up to it at its left end, turned
+ * with the plank (Rope Bridge's rails; drawn only). */
+static void put_rails(PoolWriter* pw, const SbEdShape* s, float sx, float sy, float rot) {
+    if (s->behav_kind != SB_BH_BRIDGE || pw->tri_cap == 0u) return;
+    float hw = s->w * 0.5f, top = s->h * 0.5f, c = cosf(rot), sn = sinf(rot);
+    float t = SB_POOL_RAIL_T, rh = SB_POOL_RAIL_HEIGHT;
+    float quads[2][4][2] = {
+        { { -hw, top + rh }, { hw, top + rh }, { hw, top + rh + t }, { -hw, top + rh + t } },
+        { { -hw, top }, { -hw + t, top }, { -hw + t, top + rh }, { -hw, top + rh } },
+    };
+    uint8_t tex = pw->texture;
+    bool ledges = pw->ledges;
+    uint32_t tint = pw->tint;
+    pw->texture = (uint8_t)SB_POOL_ROPE_TEXTURE;
+    pw->ledges = false;
+    pw->tint = 0u;
+    for (int q = 0; q < 2; q++) {
+        float w[4][2];
+        for (int i = 0; i < 4; i++) {
+            w[i][0] = sx + quads[q][i][0] * c - quads[q][i][1] * sn;
+            w[i][1] = sy + quads[q][i][0] * sn + quads[q][i][1] * c;
+        }
+        put_rect(pw, w);
+    }
+    pw->texture = tex;
+    pw->ledges = ledges;
+    pw->tint = tint;
+}
+
+/* The seven segments of a digit (a top, b top right, c bottom right, d bottom, e bottom left, f top left, g middle). */
+static const uint8_t k_seg7[10] = { 0x3F, 0x06, 0x5B, 0x4F, 0x66, 0x6D, 0x7D, 0x07, 0x7F, 0x6F };
+
+/* A countdown centred on (cx, cy), in front of the stage (value: SB_COUNTER_*): tenths of a second ("2.0" .. "0.1",
+ * a worn crumble's) or a whole number (a topple's), one or two digits. */
+static void put_counter(PoolWriter* pw, float cx, float cy, uint16_t value) {
+    uint16_t v = (uint16_t)(value & SB_COUNTER_VALUE);
+    bool whole = (value & SB_COUNTER_WHOLE) != 0u;
+    if (v == 0u || pw->tri_cap == 0u) return;
+    if (v > 99u) v = 99u;
+    uint8_t digit[2] = { (uint8_t)(v / 10u), (uint8_t)(v % 10u) };
+    uint8_t nd = (whole && v < 10u) ? 1u : 2u; /* a whole number drops its leading zero */
+    uint32_t rects = whole ? 0u : 1u; /* the point, and every lit segment: drawn whole or not at all */
+    for (uint8_t d = 2u - nd; d < 2u; d++)
+        for (int k = 0; k < 7; k++) rects += (k_seg7[digit[d]] >> k) & 1u;
+    if ((uint32_t)pw->tri_used + 2u * rects > pw->tri_cap) return;
+    uint32_t tint = pw->tint;
+    if (value & SB_COUNTER_WHITE) pw->tint = SB_POOL_COUNTER_WHITE;
+    else if (value & SB_COUNTER_AMBER) pw->tint = SB_POOL_COUNTER_AMBER;
+    float h = SB_POOL_COUNTER_H, w = SB_POOL_COUNTER_W, t = SB_POOL_COUNTER_T, gap = 2.0f * t;
+    float x0[2] = { cx - gap * 0.5f - w, cx + gap * 0.5f };
+    if (nd == 1u) x0[1] = cx - w * 0.5f;
+    for (int d = 2 - (int)nd; d < 2; d++) {
+        float l = x0[d], r = x0[d] + w, b = cy - h * 0.5f, m = cy, tp = cy + h * 0.5f;
+        float seg[7][4] = { /* x0, y0, x1, y1 */
+            { l, tp - t, r, tp }, { r - t, m, r, tp }, { r - t, b, r, m }, { l, b, r, b + t },
+            { l, b, l + t, m }, { l, m, l + t, tp }, { l, m - t * 0.5f, r, m + t * 0.5f },
+        };
+        for (int k = 0; k < 7; k++) {
+            if (!((k_seg7[digit[d]] >> k) & 1u)) continue;
+            float q[4][2] = { { seg[k][0], seg[k][1] }, { seg[k][2], seg[k][1] }, { seg[k][2], seg[k][3] }, { seg[k][0], seg[k][3] } };
+            put_rect(pw, q);
+        }
+    }
+    if (!whole) {
+        float dot[4][2] = { { cx - t * 0.5f, cy - h * 0.5f }, { cx + t * 0.5f, cy - h * 0.5f },
+                            { cx + t * 0.5f, cy - h * 0.5f + t }, { cx - t * 0.5f, cy - h * 0.5f + t } };
+        put_rect(pw, dot);
+    }
+    pw->tint = tint;
+}
+
+/* ghost: drawn like a decoration (filled, no collision), as a falling worn crumble. */
 static void put_shape(PoolWriter* pw, const SbEdShape* s, bool live, uint32_t frame, float pend_angle, float ox,
-                      float oy) {
+                      float oy, bool ghost) {
     float sx = s->x + ox, sy = s->y + oy, rot = s->rot_deg * SB_POOL_DEG2RAD;
     if (live) animate(s, frame, pend_angle, &sx, &sy, &rot);
-    pw->z = s->z;
+    pw->z = s->z + pw->lift;
+    pw->depth = SB_POOL_ROPE_DEPTH;
     put_rope(pw, s, ox, oy, sx, sy);
-    pw->z = s->z;
     pw->depth = s->depth > 0.0f ? s->depth : SB_ED_DEFAULT_DEPTH;
+    put_rails(pw, s, sx, sy, rot);
     float c = cosf(rot), sn = sinf(rot);
-    bool solid = s->solidity != SB_SOLID_DECO;
+    bool solid = s->solidity != SB_SOLID_DECO && !ghost;
     bool coll = live && solid;
     pw->ledges = solid && (s->flags & SB_SHAPE_LEDGES) != 0u;
     pw->solidity = s->solidity < SB_SOLIDITY_COUNT ? s->solidity : (uint8_t)SB_SOLID_FULL;
@@ -426,7 +575,7 @@ static void put_shape(PoolWriter* pw, const SbEdShape* s, bool live, uint32_t fr
             put_ledge_stubs(pw, wb, 4u);
         }
         return;
-    } else { /* decoration box or slab: filled, no collision */
+    } else { /* decoration box or slab: filled, no collision (a rectangle: two triangle slots) */
         float hw = s->w * 0.5f, hh = s->h * 0.5f;
         local[0][0] = -hw; local[0][1] = -hh;
         local[1][0] = -hw; local[1][1] = hh;
@@ -439,7 +588,8 @@ static void put_shape(PoolWriter* pw, const SbEdShape* s, bool live, uint32_t fr
         world[i][0] = sx + local[i][0] * c - local[i][1] * sn;
         world[i][1] = sy + local[i][0] * sn + local[i][1] * c;
     }
-    put_fill(pw, world, n);
+    if (n == 4u && s->kind != 4u && s->kind != 1u && s->kind != 2u) put_rect(pw, world);
+    else put_fill(pw, world, n);
     if (!(solid && pw->tri_cap > 0u && put_outline_loop(pw, world, n)) && (solid || pw->tri_cap == 0u))
         put_outline_bars(pw, world, n, coll);
     if (coll && pw->solidity == SB_SOLID_BELOW && pw->ledges) put_ledge_stubs(pw, world, n);
@@ -463,7 +613,7 @@ uint16_t sb_live_pool_sync_live(const SbEditor* ed, uint16_t box_capacity, uint1
     if (!ed || !ops) return 0u;
     PoolWriter pw = { ops, ctx, box_capacity, 0u, ops->set_tri_transform ? tri_capacity : 0u, 0u,
                       (uint8_t)SB_POOL_EDIT_TEXTURE, SB_POOL_NO_OWNER, 0.0f, SB_POOL_DRAFT_DEPTH,
-                      live ? live->outlines : 0u, 0u, live ? live->outline_verts : 0u, false, (uint8_t)SB_SOLID_FULL, 0u };
+                      live ? live->outlines : 0u, 0u, live ? live->outline_verts : 0u, false, (uint8_t)SB_SOLID_FULL, 0u, false, 0.0f };
     if (ed->active) {
         for (uint8_t p = 0; p < SB_ED_MAX_PLAYERS; p++) {
             const SbPlayerState* pl = &ed->players[p];
@@ -480,9 +630,36 @@ uint16_t sb_live_pool_sync_live(const SbEditor* ed, uint16_t box_capacity, uint1
         if (sb_editor_shape_pristine(ed, i)) continue;
         float ox = (playing && live) ? live->offset[i][0] : 0.0f, oy = (playing && live) ? live->offset[i][1] : 0.0f;
         pw.owner = i;
+        pw.lift = SB_POOL_Z_STEP * (float)i;
         pw.tint = (playing && live && (live->tint[i] >> 24) == 1u) ? live->tint[i] : 0u;
-        put_shape(&pw, &ed->doc.shapes[i], playing, live ? live->frame : 0u, (playing && live) ? live->angle[i] : 0.0f,
-                  ox, oy);
+        const SbEdShape* sh = &ed->doc.shapes[i];
+        SbEdShape scaled;
+        float k = (playing && live) ? live->scale_x[i] : 0.0f;
+        if (k == k && k > 0.0f && k != 1.0f) { /* narrowed or stretched about its centre */
+            if (k < 0.01f) k = 0.01f;
+            if (k > 4.0f) k = 4.0f;
+            scaled = *sh;
+            scaled.w *= k;
+            for (uint8_t p = 0; p < SB_ED_MAX_POLY_PTS; p++) scaled.poly_pts[p][0] *= k;
+            sh = &scaled;
+        }
+        put_shape(&pw, sh, playing, live ? live->frame : 0u, (playing && live) ? live->angle[i] : 0.0f,
+                  ox, oy, playing && live && ((live->ghost >> i) & 1u));
+    }
+    if (SB_POOL_SHOW_COUNTERS && playing && live) {
+        /* Worn crumbles' countdowns, under each shape where it rests, in front, after every shape. */
+        pw.owner = SB_POOL_NO_OWNER;
+        pw.ledges = false;
+        pw.solidity = (uint8_t)SB_SOLID_DECO;
+        pw.texture = (uint8_t)SB_POOL_COUNTER_TEXTURE;
+        pw.tint = SB_POOL_COUNTER_TINT;
+        pw.depth = 1.0f;
+        for (uint16_t i = 0; i < ed->doc.shape_count && i < SB_ED_MAX_SHAPES; i++) {
+            if (!live->counter[i] || ((live->hidden >> i) & 1u)) continue;
+            const SbEdShape* sh = &ed->doc.shapes[i];
+            pw.z = sh->z + (sh->depth > 0.0f ? sh->depth : SB_ED_DEFAULT_DEPTH) * 0.5f + 2.0f;
+            put_counter(&pw, sh->x, sh->y - sh->h * 0.5f - SB_POOL_COUNTER_GAP, live->counter[i]);
+        }
     }
     pw.owner = SB_POOL_NO_OWNER;
     pw.tint = 0u;
