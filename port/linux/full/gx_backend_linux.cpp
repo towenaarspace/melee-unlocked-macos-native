@@ -8,6 +8,9 @@
 #include "window.h"
 #include "renderer_gl.h"
 #include "gx_vulkan.h"
+#ifdef __APPLE__
+#include "../../mac/gx_metal.h"
+#endif
 #include "exi_slippi.h"
 #include "gx_shader.h"
 #ifdef __APPLE__
@@ -17,9 +20,8 @@
 #include <GL/glew.h>
 #endif
 #include <SDL.h>
-#ifndef __APPLE__
 #include <SDL_vulkan.h>
-#endif
+#include <vulkan/vulkan.h>
 #include <algorithm>
 #include <memory>
 #include <string>
@@ -60,8 +62,7 @@ bool d3d11_available() { return false; }
 
 Backend* create_render_backend(void* hwnd, int client_w, int client_h, const RenderOptions& options) {
   auto* window = static_cast<SDL_Window*>(hwnd);
-#ifndef __APPLE__
-  // Vulkan (PC settings > Graphics backend): the same renderer as on Windows, with its own settings
+  // Vulkan (the Mac: MoltenVK from the app's Frameworks) (PC settings > Graphics backend): the same renderer as on Windows, with its own settings
   // panel. main.cpp made this a Vulkan window; if Vulkan does not start, the game cannot fall back to
   // OpenGL on it, so it stops with the reason (set the backend back to OpenGL in melee_settings.txt).
   if (options.api == RenderApi::Vulkan) {
@@ -69,8 +70,10 @@ Backend* create_render_backend(void* hwnd, int client_w, int client_h, const Ren
     vw.window = window;
     vw.drawable_size = [window](int* w, int* h) {
       // The app can resize its X11 child without updating SDL's stored window size.
-      if (host::window_embedded()) host::window_client_size(w, h);
-      else SDL_Vulkan_GetDrawableSize(window, w, h);
+#ifdef MELEE_LINUX_X11_EMBED
+      if (host::window_embedded()) { host::window_client_size(w, h); return; }
+#endif
+      SDL_Vulkan_GetDrawableSize(window, w, h);
     };
     vw.instance_extensions = [window] {
       unsigned n = 0;
@@ -86,7 +89,23 @@ Backend* create_render_backend(void* hwnd, int client_w, int client_h, const Ren
     vulkan_options.dlss_mode = 0;
     if (Backend* backend = create_vulkan_backend(vw, client_w, client_h, vulkan_options)) return record_started_backend(backend, "Vulkan");
     if (options.prewarm_only) return nullptr;
+#ifdef __APPLE__
+    host::die("Vulkan did not start on this Mac (see melee_port.log). Set backend opengl in port-settings-optimized.ini or start with --backend opengl.");
+#else
     host::die("Vulkan did not start on this system (see melee_port.log). Choose OpenGL: delete the line \"backend vulkan\" from melee_settings.txt.");
+#endif
+  }
+#ifdef __APPLE__
+  // Metal (port/mac/gx_metal.mm): its own view on this window, made without an OpenGL context, so
+  // like Vulkan it cannot fall back to OpenGL here: it stops with the reason.
+  if (options.api == RenderApi::Metal) {
+    try {
+      if (Backend* backend = create_metal_backend(window, client_w, client_h, options)) return record_started_backend(backend, "Metal");
+    } catch (const std::exception& e) {
+      host::log("metal: %s", e.what());
+    }
+    if (options.prewarm_only) return nullptr;
+    host::die("Metal did not start on this Mac (see melee_port.log). Set backend opengl in port-settings-optimized.ini or start with --backend opengl.");
   }
 #endif
   g_presentation = std::make_unique<LinuxPresentation>();

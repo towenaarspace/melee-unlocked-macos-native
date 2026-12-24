@@ -65,12 +65,14 @@ int run_settings_window(gx::RenderOptions& options, unsigned long standby_parent
 #endif
   glGetError();
   SDL_GL_SetSwapInterval(1);
-  // A scaled desktop: the drawable is larger than the window in points; the panel follows it.
+#ifndef __APPLE__
+  // On macOS ImGui already applies SDL's drawable scale to the window in points.
   {
     int dw = kBaseWidth, dh = kBaseHeight;
     SDL_GL_GetDrawableSize(sdl, &dw, &dh);
     if (dw > kBaseWidth + 8) gx::settings_set_window_scale((float)dw / kBaseWidth);
   }
+#endif
   options.pc_settings = true;
   int frames = 0;
   {

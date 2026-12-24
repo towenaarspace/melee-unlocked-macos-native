@@ -262,7 +262,12 @@ static void settings_search_box() {
     test_query_set = true;
     if (const char* q = host::test_env::getenv("MELEE_TEST_SETTINGS_SEARCH")) std::snprintf(g_search_text, sizeof g_search_text, "%s", q);
   }
-  // Ctrl+F or "/" from anywhere in the settings puts the cursor in the box.
+  // ImGui maps Command to KeyCtrl when macOS behaviors are enabled.
+#ifdef __APPLE__
+  constexpr auto search_hint = "Search all settings (Cmd+F)";
+#else
+  constexpr auto search_hint = "Search all settings (Ctrl+F)";
+#endif
   const ImGuiIO& io = ImGui::GetIO();
   if (!ImGui::IsAnyItemActive() &&
       ((io.KeyCtrl && ImGui::IsKeyPressed(ImGuiKey_F, false)) || ImGui::IsKeyPressed(ImGuiKey_Slash, false)))
@@ -274,7 +279,7 @@ static void settings_search_box() {
     ImGui::PushStyleColor(ImGuiCol_FrameBgActive, ImVec4(0.094f, 0.110f, 0.239f, 1.0f));   // ink-700
     ImGui::PushStyleVar(ImGuiStyleVar_FrameRounding, 0.0f);
     ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(28.0f, 7.0f));
-    ImGui::InputTextWithHint("##settings_search", settings_lang::text("Search all settings (Ctrl+F)"), g_search_text, sizeof g_search_text);
+    ImGui::InputTextWithHint("##settings_search", settings_lang::text(search_hint), g_search_text, sizeof g_search_text);
     const ImVec2 sa = ImGui::GetItemRectMin(), sb = ImGui::GetItemRectMax();
     const bool s_hot = ImGui::IsItemActive() || ImGui::IsItemFocused();
     gx::redesigned::settings_theme::draw_search_chrome(
@@ -282,7 +287,7 @@ static void settings_search_box() {
     ImGui::PopStyleVar(2);
     ImGui::PopStyleColor(3);
   } else {
-    ImGui::InputTextWithHint("##settings_search", settings_lang::text("Search all settings (Ctrl+F)"), g_search_text, sizeof g_search_text);
+    ImGui::InputTextWithHint("##settings_search", settings_lang::text(search_hint), g_search_text, sizeof g_search_text);
   }
   g_search = g_search_text[0] != 0;
   g_search_hits = 0;
@@ -743,6 +748,14 @@ static void settings_home_quit(SettingsState& state, int appearance) {
   }
   ImGui::SetCursorPos(saved);
 }
+#ifdef __APPLE__
+static constexpr auto kSettingsReturn = "CMD+. CLOSE";
+static constexpr auto kSimpleReturn = "Cmd+. Close##simple_return";
+#else
+static constexpr auto kSettingsReturn = "F1 RETURN";
+static constexpr auto kSimpleReturn = "F1  Return##simple_return";
+#endif
+
 static void settings_page_footer(SettingsState& state, int appearance) {
   const ImVec2 p = ImGui::GetWindowPos(), s = ImGui::GetWindowSize();
   ImDrawList* draw = ImGui::GetWindowDrawList();
@@ -771,7 +784,7 @@ static void settings_page_footer(SettingsState& state, int appearance) {
     ImGui::SetCursorScreenPos(ret_a);
     if (settings_shaped_hit_button("##rui_return", ImVec2(140.0f, 32.0f))) state.open = false;
     st::draw_blade_button(draw, head_f, ret_a, ret_b,
-                          yougame::stdio_bridge() ? "RETURN" : "F1 RETURN", 1,
+                          yougame::stdio_bridge() ? "RETURN" : kSettingsReturn, 1,
                           ImGui::IsItemHovered(), ImGui::IsItemActive(),
                           ImGui::IsItemFocused(), accent);
 
@@ -825,7 +838,7 @@ static void settings_page_footer(SettingsState& state, int appearance) {
     ImGui::PopStyleColor();
     ImGui::SameLine(0.0f, 8.0f);
     ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.12f, 0.13f, 0.27f, 0.96f));
-    if (ImGui::Button(yougame::stdio_bridge() ? settings_lang::widget_label("Return##simple_return") : settings_lang::widget_label("F1  Return##simple_return"), ImVec2(143.0f, 38.0f))) state.open = false;
+    if (ImGui::Button(yougame::stdio_bridge() ? settings_lang::widget_label("Return##simple_return") : settings_lang::widget_label(kSimpleReturn), ImVec2(143.0f, 38.0f))) state.open = false;
     ImGui::PopStyleColor(3);
     ImGui::PopStyleVar();
     const float menu_x = p.x + s.x - 40;
@@ -871,7 +884,7 @@ static void settings_page_footer(SettingsState& state, int appearance) {
     draw->AddLine(card[0],card[1],hovered?IM_COL32(255,224,246,255):
                   settings_palette_tint(appearance,IM_COL32(255,135,204,220)),1.8f);
     if (nav_frame) settings_nav_frame(draw,card);
-    const char* label=chip==0?"B  BACK":yougame::stdio_bridge()?"RETURN":"F1  RETURN";
+    const char* label=chip==0?"B  BACK":yougame::stdio_bridge()?"RETURN":kSettingsReturn;
     settings_slanted_text(draw,settings_heading_font(),13.0f,
                           ImVec2(x+(appearance==0?18.0f:14.0f),top+6-pop),
                           chip==0?IM_COL32(255,245,251,255):IM_COL32(255,224,242,255),label,.08f);

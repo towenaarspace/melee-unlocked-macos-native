@@ -3577,11 +3577,15 @@ inline bool draw_main_menu(ImDrawList* dl, const theme::Fonts& fonts, MenuAnimSt
         prompts[pcount++] = {theme::Glyph::StickLR, false, theme::Glyph::A, nullptr, "SWITCH", 1.0f};
       }
     }
+#ifdef __APPLE__
+    ms::draw_footer_bar(dl, fonts, g, prompts, pcount, "ROLLBACK NETPLAY · ESC SETTINGS");
+#else
     ms::draw_footer_bar(dl, fonts, g, prompts, pcount, "ROLLBACK NETPLAY · F1 PC SETTINGS");
+#endif
   } else {
     prompts[pcount++] = {theme::Glyph::A, false, theme::Glyph::A, nullptr, "SELECT", 1.0f};
     prompts[pcount++] = {theme::Glyph::B, false, theme::Glyph::A, nullptr, "BACK", 1.0f};
-    prompts[pcount++] = {theme::Glyph::Key, false, theme::Glyph::A, "F1", "PC SETTINGS", 1.0f};
+    prompts[pcount++] = {theme::Glyph::Key, false, theme::Glyph::A, title::kSettingsKey, title::kSettingsLabel, 1.0f};
     if (snap.menu_row_has_slider[sel_item] && snap.menu_row_slider_text[sel_item][0]) {
       prompts[pcount++] = {theme::Glyph::StickLR, false, theme::Glyph::A, nullptr, "SWITCH", 1.0f};
     }

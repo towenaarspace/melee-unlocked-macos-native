@@ -11,8 +11,7 @@
 // there for measurement, off by default. AMD FSR upscales on Vulkan too (gx_fsr_vk.cpp); NVIDIA
 // DLSS, Reflex and XeSS stay Direct3D 12 features.
 // SPDX-License-Identifier: GPL-2.0-or-later
-#ifdef __APPLE__
-// The Mac host uses its OpenGL/AppKit path; upstream's Vulkan backend targets Win32 and Linux.
+#if 0   // was __APPLE__: the Mac now runs this renderer on MoltenVK (bundled in Frameworks)
 #include "gx_vulkan.h"
 namespace gx {
 bool vulkan_available() { return false; }
@@ -1788,6 +1787,10 @@ class VulkanBackend final : public Backend {
       arena_panel::set_under_hand(frame.under_hand_command >= 0 && !card_failed_, 640.0f * (float)scale_);   // drawn in the command loop
       // Before the overlay is built: whether this frame's lens picture will be skipped (review round 5, H29).
       gx::redesigned_ui::set_lens_picture_missing(frame_in_match(frame) && magnifier_pipeline_missing(frame));
+#ifdef __APPLE__
+      // SDL and the green window button can both change fullscreen on macOS.
+      if (!opts_.exclusive_fullscreen) opts_.fullscreen = host::window_is_fullscreen();
+#endif
       if (settings_frame(settings_state_, opts_)) {
         apply_fullscreen_mode();
         if (opts_.vsync != old_vsync) swapchain_dirty_ = true;
@@ -3983,4 +3986,4 @@ Backend* create_vulkan_backend(const VulkanWindow& window, int client_w, int cli
 
 }  // namespace gx
 
-#endif  // __APPLE__
+#endif  // stub

@@ -75,6 +75,8 @@ def parity(graphics=False, seed=False, sync=False, windowed=False, fullscreen=Fa
     env['MELEE_SHADER_SEED'] = str(seed_path) if seed else ''
     env['MELEE_SIM_TIMES'] = str(work/'frame-times.csv')
     if graphics:
+        # Surface probes, screenshots and shader seed hit counts exercise the GL path.
+        args += ['--backend', 'opengl']
         if windowed:
             args.remove('--headless')  # Lead only: never run this option inside the sandbox.
             env.pop('SDL_MAC_BACKGROUND_APP', None)
@@ -89,6 +91,8 @@ def parity(graphics=False, seed=False, sync=False, windowed=False, fullscreen=Fa
         if video_test:
             key, value = controls[video_test]; env[key] = value
         if video_test in ('sdl','appkit'): env['MELEE_TEST_ESCAPE'] = '300'
+        if video_test in ('sdl', 'appkit', 'escape'): env['MELEE_TEST_SHIFT_ESCAPE'] = '1'
+        if video_test == 'menu': args += ['--pc-settings']
         args += ['--scale',scale]
     args += ['--fast']
     args += ['--frames','9000','--vanilla-game','--time-base','0','--rng-seed','0x12345678',

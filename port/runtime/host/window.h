@@ -112,6 +112,7 @@ void window_set_client_size(int w, int h);
 // client area is the size of the main display whatever size it is asked for, so the video has full-screen resolution.
 void window_export(bool fill_display);
 bool window_take_fullscreen_toggle();   // true once per Alt+Enter press in the game window
+bool input_key_label(int vk, char* out, size_t n);
 // True once each time the game window comes back to the front: exclusive fullscreen, which Windows
 // leaves on Alt+Tab, is entered again then.
 bool window_take_activation();

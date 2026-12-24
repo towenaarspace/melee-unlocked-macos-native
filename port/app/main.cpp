@@ -776,7 +776,13 @@ static void usage() {
               "           [--dlss-mode 0..5 --frame-generation[=2x|3x|4x|5x|6x|dynamic]] [--ssao 0..1]\n"
               "           [--aspect auto|73:60|4:3|16:9|stretch] [--widescreen|--true-widescreen]\n"
               "           [--fps N|monitor|unlocked] [--frame-mode extrapolate|interpolate|authored|off] [--threaded-renderer]\n"
-              "           [--fullscreen] [--backend d3d12|d3d11|vulkan] [--dlss off|dlaa|quality|balanced|performance|ultra] [--frame-times out.csv] [--music 0-100|--no-music] [--volume 0-100] [--audio-dump out.wav]\n"
+              "           [--fullscreen] "
+#ifdef __APPLE__
+              "[--backend metal|opengl|vulkan] "
+#else
+              "[--backend d3d12|d3d11|vulkan] "
+#endif
+              "[--dlss off|dlaa|quality|balanced|performance|ultra] [--frame-times out.csv] [--music 0-100|--no-music] [--volume 0-100] [--audio-dump out.wav]\n"
               "           [--vanilla-only] [--no-mod-autodetect]\n"
               "           [--prewarm-only] (hidden graphics cache preparation, no disc required; run from the same working directory as a normal launch)\n"
               "           prewarm-only exits: 0 ok, 2 no renderer, 3 write failed, 4 already running,\n"
@@ -1743,8 +1749,16 @@ int main(int argc, char** argv) { return guarded_main(argc, argv); }
 static void prepare_render_backend(gx::RenderOptions& gfx) {
   if (gfx.api == gx::RenderApi::Vulkan && !gx::vulkan_available()) {
     host::log("vulkan: not usable on this system; starting on the default renderer");
+    gfx.api = gx::kDefaultRenderApi;
+  }
+#ifdef __APPLE__
+  // Inside the YouGame app the game draws into the app's OpenGL panel (embed_mac.mm), which
+  // MoltenVK cannot present to: OpenGL there, Vulkan in the game's own window.
+  if ((gfx.api == gx::RenderApi::Vulkan || gfx.api == gx::RenderApi::Metal) && yougame::embedded()) {
+    host::log("%s: the YouGame app's panel is OpenGL; starting on OpenGL", gfx.api == gx::RenderApi::Metal ? "metal" : "vulkan");
     gfx.api = gx::RenderApi::D3D12;
   }
+#endif
   // A Linux driver fault cannot be caught by the renderer. Recover on the next launch instead of
   // making the player repeat the same crash. Windows first retries with a cleared shader cache.
 #ifdef __linux__
@@ -1756,9 +1770,9 @@ static void prepare_render_backend(gx::RenderOptions& gfx) {
   if (!gfx.prewarm_only && gfx.api == gx::RenderApi::Vulkan && gx::vulkan_failed_starts() >= vulkan_failure_limit) {
     host::log("vulkan: the last %d starts did not finish; starting on the default renderer (pick Vulkan in the settings to try it again)",
               gx::vulkan_failed_starts());
-    gfx.api = gx::RenderApi::D3D12;
+    gfx.api = gx::kDefaultRenderApi;
   }
-  host::window_prefer_vulkan(gfx.api == gx::RenderApi::Vulkan);
+  host::window_prefer_vulkan(gfx.api == gx::RenderApi::Vulkan || gfx.api == gx::RenderApi::Metal);   // Metal: a view, no GL context
 }
 
 static int run_prewarm_only(int argc, char** argv) {
@@ -1786,6 +1800,10 @@ static int run_prewarm_only(int argc, char** argv) {
       if (!args.shader_cache.empty()) { gfx.shader_cache = args.shader_cache; gfx.shader_cache_shared = true; }
       if (!args.backend.empty()) {
         if (args.backend == "vulkan" || args.backend == "vk") gfx.api = gx::RenderApi::Vulkan;
+        else if (args.backend == "metal") gfx.api = gx::RenderApi::Metal;
+#ifdef __APPLE__
+        else if (args.backend == "opengl") gfx.api = gx::RenderApi::D3D12;
+#endif
         else if (args.backend == "d3d11" || args.backend == "dx11" || args.backend == "11") gfx.api = gx::RenderApi::D3D11;
         else if (args.backend == "d3d12" || args.backend == "dx12" || args.backend == "12") gfx.api = gx::RenderApi::D3D12;
         else { host::log("prewarm-only: unknown backend"); usage(); return app::prewarm_only::usage_error; }
@@ -2292,8 +2310,20 @@ static int melee_main(int argc, char** argv) {
     else if (a == "--backend") { std::string v = next();
       if (v == "d3d11" || v == "dx11" || v == "11") gfx.api = gx::RenderApi::D3D11;
       else if (v == "vulkan" || v == "vk") gfx.api = gx::RenderApi::Vulkan;
+      else if (v == "metal") gfx.api = gx::RenderApi::Metal;
+#ifdef __APPLE__
+      else if (v == "opengl") gfx.api = gx::RenderApi::D3D12;
+#endif
       else if (v == "d3d12" || v == "dx12" || v == "12") gfx.api = gx::RenderApi::D3D12;
-      else { std::fprintf(stderr, "--backend d3d12|d3d11|vulkan\n"); return 2; } }
+      else {
+#ifdef __APPLE__
+        std::fprintf(stderr, "--backend metal|opengl|vulkan\n");
+#else
+        std::fprintf(stderr, "--backend d3d12|d3d11|vulkan|metal\n");
+#endif
+        return 2;
+      }
+    }
 #ifdef GX_DLSS5
     else if (a == "--dlss5") gfx.dlss5 = true;                  // EXPERIMENTAL (gx_dlss5.h); needs --dlss
 #endif
@@ -3081,7 +3111,11 @@ static int melee_main(int argc, char** argv) {
   arm_test_crash(automated);   // no-op unless MELEE_TEST_CRASH is set on a hidden run
   // The settings that decide how a match feels, in one line, so a report on stutter or lag says them.
   {
-    const char* saved_backend = gfx.api == gx::RenderApi::D3D11 ? "D3D11" : gfx.api == gx::RenderApi::Vulkan ? "Vulkan" : "D3D12";
+#ifdef __APPLE__
+    const char* saved_backend = gfx.api == gx::RenderApi::Metal ? "Metal" : gfx.api == gx::RenderApi::Vulkan ? "Vulkan" : "OpenGL";
+#else
+    const char* saved_backend = gfx.api == gx::RenderApi::D3D11 ? "D3D11" : gfx.api == gx::RenderApi::Vulkan ? "Vulkan" : gfx.api == gx::RenderApi::Metal ? "Metal" : "D3D12";
+#endif
     const auto backend_label = app::settings_backend_label(saved_backend,
         backend ? gx::started_render_backend() : "none (headless)");
     static const char* const subframes[] = {"off", "extrapolate", "interpolate", "authored", "authored + interpolate"};

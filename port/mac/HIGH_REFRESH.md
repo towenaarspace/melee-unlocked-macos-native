@@ -4,7 +4,9 @@ The 1.0.95.1 test build pairs the 1.0.95 Mac host with a Mac-compatible game lib
 
 ## Design
 
-The simulation thread feeds the existing bounded frame queue at the original 60 Hz. The main thread owns Cocoa, SDL window events, the OpenGL context and the presentation loop. The renderer samples the authored animation between simulation frames. It uploads geometry and shader constants in batches and binds aligned ranges for each draw.
+The simulation thread feeds the existing bounded frame queue at the original 60 Hz. The main thread owns Cocoa, SDL window events and the presentation loop. The renderer samples the authored animation between simulation frames. It uploads geometry and shader constants in batches and binds aligned ranges for each draw.
+
+Metal is the default for standalone Mac windows. Older automatic profiles move to Metal. Explicit OpenGL and Vulkan choices carry over. The embedded YouGame panel requires OpenGL. To change the renderer, use **Settings > Video > Graphics backend**, save and restart. If startup fails, set `backend opengl` in `~/Library/Application Support/MeleeUnlocked/port-settings-optimized.ini` or pass `--backend opengl` to the game executable.
 
 The first run creates **port-settings-optimized.ini** beside the normal settings file. It seeds this profile from the earlier high-refresh profile if present, otherwise from the regular profile. Defaults are Match monitor, 2× internal resolution, VSync and supersampling off, FPS counter on. The normal game's saves, replays and launcher folders remain shared.
 
@@ -45,5 +47,7 @@ LAUNCHER_ZIP=build-mac-launcher/Melee-Unlocked-Launcher-macos-arm64-1.0.95.1.zip
 bash port/mac/package-high-refresh.sh "$GAME" "$PWD/Melee Unlocked High FPS.app" "$LAUNCHER_ZIP" "$(shasum -a 256 "$LAUNCHER_ZIP" | cut -d' ' -f1)"
 "$PWD/Melee Unlocked High FPS.app/Contents/MacOS/HighRefresh" --check-routing
 ```
+
+For a prerelease, append a positive integer as the fifth argument to `package-high-refresh.sh`. For example, `2` adds `-experimental.2` to the manifest channel and leaves the launcher revision unchanged.
 
 Quit both the game and the launcher before opening High FPS. The entry point passes the embedded game path through MELEE_MAC_APP. Launching another copy of the regular launcher while one is open would hand the request to the older process and lose the selected path. Check the game log for “High refresh: main thread rendering” to confirm selection.

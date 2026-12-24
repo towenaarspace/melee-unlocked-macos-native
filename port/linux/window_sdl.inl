@@ -296,13 +296,37 @@ void handle_event(const SDL_Event& e) {
     return;
   }
 #ifdef __APPLE__
-  // Escape must reach fullscreen handling before ImGui/menu input can consume it.
+  // Escape must reach fullscreen handling only with Shift. Plain Escape
+  // remains available to text fields, rebinding and the settings panel.
+  if (e.type == SDL_KEYDOWN && !g_capturing.load()) {
+    const auto& key = e.key.keysym;
+    const auto mods = key.mod & (KMOD_GUI | KMOD_CTRL | KMOD_ALT | KMOD_SHIFT);
+    if ((mods & KMOD_GUI) && !(mods & (KMOD_SHIFT | KMOD_ALT | KMOD_CTRL)) &&
+        (key.sym == SDLK_PERIOD || key.sym == SDLK_COMMA ||
+         (key.sym == SDLK_UNKNOWN && (key.scancode == SDL_SCANCODE_PERIOD || key.scancode == SDL_SCANCODE_COMMA)))) {
+      if (!e.key.repeat) {
+        if (mac_embed::active() || yougame::stdio_bridge()) g_escape_press.store(true);
+        else g_settings_toggle.store(true);
+      }
+      return;
+    }
+    if (key.scancode == SDL_SCANCODE_F12 && (mods & KMOD_SHIFT) && !(mods & ~KMOD_SHIFT)) {
+      if (!e.key.repeat) send_logs::request();
+      return;
+    }
+    // Handle this on the SDL video thread for all three Mac renderers.
+    if (key.scancode == SDL_SCANCODE_RETURN && (mods & KMOD_ALT) && !(mods & ~KMOD_ALT)) {
+      if (!e.key.repeat && !mac_embed::active()) window_set_fullscreen(!window_is_fullscreen());
+      return;
+    }
+  }
   if ((e.type == SDL_KEYDOWN || e.type == SDL_KEYUP) && e.key.keysym.scancode == SDL_SCANCODE_ESCAPE) {
     if (e.type == SDL_KEYUP && g_escape_left_fullscreen) { g_escape_left_fullscreen = false; return; }
-    if (e.type == SDL_KEYDOWN && (g_escape_left_fullscreen || window_is_fullscreen())) {
-      if (!g_escape_left_fullscreen && !e.key.repeat) {
+    if (e.type == SDL_KEYDOWN && (g_escape_left_fullscreen ||
+        ((e.key.keysym.mod & KMOD_SHIFT) && !g_capturing.load()))) {
+      if (!g_escape_left_fullscreen && !e.key.repeat && window_is_fullscreen()) {
         window_set_fullscreen(false);
-        host::log("Mac video: Escape: leaving full screen (menu untouched)");
+        host::log("Mac video: Shift+Esc leaving full screen (menu untouched)");
       }
       g_escape_left_fullscreen = true;
       return;
@@ -334,6 +358,9 @@ void handle_event(const SDL_Event& e) {
         }
         case SDL_WINDOWEVENT_MINIMIZED: host::log("window: minimized"); return;
         case SDL_WINDOWEVENT_FOCUS_LOST: {
+#ifdef __APPLE__
+          g_escape_left_fullscreen = false;
+#endif
           { std::lock_guard<std::mutex> lock(g_keys_mutex);
             for (int vk = 0; vk < 256; ++vk) if (g_keys[vk]) set_key(vk, false); }
           linux_compat::set_window_focused(false);
@@ -362,17 +389,22 @@ void handle_event(const SDL_Event& e) {
       }
     case SDL_KEYDOWN: {
       const bool first = !e.key.repeat;
+#ifndef __APPLE__
       const SDL_Keymod mod = (SDL_Keymod)e.key.keysym.mod;
       if (e.key.keysym.scancode == SDL_SCANCODE_RETURN && (mod & KMOD_ALT)) {   // Alt+Enter
 #ifdef MELEE_LINUX_X11_EMBED
         if (g_x11_embed) return;
 #endif
-#ifdef __APPLE__
-        if (mac_embed::active()) return; // YouGame owns the player box's full screen.
-#endif
         if (first) g_fullscreen_toggle.store(true);
         return;
       }
+#else
+      if (g_capturing.load()) {
+        std::lock_guard<std::mutex> lock(g_keys_mutex);
+        set_key(vk_from_scancode(e.key.keysym.scancode), true);
+        return;
+      }
+#endif
       if (first) {
         switch (e.key.keysym.scancode) {
 #ifdef __APPLE__
@@ -693,6 +725,7 @@ void window_presented(uint64_t frame) {
 #ifdef __APPLE__
   if (escape && frame == escape) {
     SDL_Event e{}; e.type = SDL_KEYDOWN; e.key.keysym.scancode = SDL_SCANCODE_ESCAPE;
+    if (host::test_env::getenv("MELEE_TEST_SHIFT_ESCAPE")) e.key.keysym.mod = KMOD_LSHIFT;
     handle_event(e); e.type = SDL_KEYUP; handle_event(e);
     host::log("Mac test: Escape at frame %llu; fullscreen=%d, menu_press=%d, closed=%d",
               (unsigned long long)frame, window_is_fullscreen(), g_escape_press.load(), g_closed);

@@ -52,6 +52,10 @@ def main():
     res = contents/'Resources'
     copy(BUILD/'MeleeUnlocked', contents/'MacOS/MeleeUnlocked')
     copy(ROOT.parent/'deps/sdl2/lib/libSDL2-2.0.0.dylib', contents/'Frameworks/libSDL2-2.0.0.dylib')
+    # The Vulkan backend (gx_vulkan.cpp) runs on MoltenVK: Khronos' official universal release, v1.4.2
+    # (MoltenVK-macos.tar), kept in deps/moltenvk with its Apache-2.0 license.
+    copy(ROOT.parent/'deps/moltenvk/libMoltenVK.dylib', contents/'Frameworks/libMoltenVK.dylib')
+    copy(ROOT.parent/'deps/moltenvk/LICENSE', contents/'Resources/licenses/MoltenVK-LICENSE.txt')
     copy(GAME_LIBRARY,res/'melee_game.so')
     if (ROOT/'spike/shader-seed').is_dir():
         copy(ROOT/'spike/shader-seed',res/'shader-seed')

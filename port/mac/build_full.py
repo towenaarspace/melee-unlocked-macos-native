@@ -98,9 +98,13 @@ def main():
         'port/linux/compat/winhttp_ws.cpp', 'port/linux/xinput_sdl.cpp', 'port/linux/hid_linux.cpp', 'port/linux/renderer_gl.cpp',
         'port/linux/renderer_presenter.cpp', 'port/mac/mac_gl.mm', 'port/mac/elf_loader.cpp', str(BUILD.relative_to(ROOT)/'gen/FObjHost.cpp'),
         'port/app/main.cpp', 'port/app/source_host.cpp', 'port/app/source_guest_boundary.cpp', 'port/app/source_p2p.cpp']]
-    sources += sorted(p for p in Path('port/linux/full').glob('*.cpp') if p.name != 'video_export_ffmpeg.cpp')
+    # Audio: CoreAudio's output unit (port/mac/audio_coreaudio.cpp) in place of SDL's audio_sdl.cpp.
+    sources += sorted(p for p in Path('port/linux/full').glob('*.cpp') if p.name not in ('video_export_ffmpeg.cpp', 'audio_sdl.cpp'))
+    sources += [Path('port/mac/audio_coreaudio.cpp'), Path('port/mac/coreaudio_out.cpp')]
     sources.append(Path('port/mac/video_export_mac.cpp'))
     sources += [Path('port/mac/embed_mac.mm')]
+    sources += [Path('port/mac/gx_metal.mm'), Path('port/mac/gx_metal_settings.cpp'),   # the Metal backend
+                Path('port/third_party/imgui/backends/imgui_impl_metal.mm')]   # and its settings panel
     sources += sorted(Path('port/third_party/enet').glob('*.c'))
     sources += sorted(Path('port/third_party/monocypher').glob('*.c'))
     # Voice chat's codec (port/cmake/opus.cmake): libopus 1.5.2, float, plain C.
@@ -146,10 +150,13 @@ def main():
         obj = objects/(str(source).replace('/','_')+'.o')
         dep, stamp = obj.with_suffix('.d'), obj.with_suffix('.flags')
         opts = [*flags, *(['-std=c++17'] if source.suffix == '.mm' else cflags if source.suffix == '.c' else cpp)]
-        if source.name == 'embed_mac.mm':
+        if source.name == 'coreaudio_out.cpp':
+            # CoreAudio's headers must not see the Win32 compatibility typedefs either.
+            opts = [*flags, '-std=c++17']
+        if source.name in ('embed_mac.mm', 'gx_metal.mm', 'imgui_impl_metal.mm'):
             # AppKit must not see the Win32 compatibility typedefs/macros.
             opts = [*flags, '-std=c++17', '-fblocks', '-fno-objc-arc',
-                    '-I'+str(SDL/'include'), '-I'+str(SDL/'include/SDL2')]
+                    '-I'+str(SDL/'include'), '-I'+str(SDL/'include/SDL2'), '-Iport/third_party/imgui']
         # Based on Squad Strike by Chris (x9x9x9x9x9), https://github.com/x9x9x9x9x9/squad-strike v1.0.0, used with the author's permission (11-03-2026)
         if args.squad_strike and source.suffix == '.mm':
             opts += ['-DMU_SQUAD=1']  # AppKit units also see guarded host header layouts.
@@ -194,7 +201,7 @@ def main():
         library.unlink()  # ar must not retain objects removed from the source list
     subprocess.run(['/usr/bin/ar', 'rcs', str(library), *[p for p in paths if p not in app_objects]], check=True)
     subprocess.run(['/usr/bin/clang++',*flags,*app_objects,str(library),'-L'+str(SDL/'lib'),'-lSDL2-2.0.0','-lcurl','-liconv',
-                    '-framework','OpenGL','-framework','AppKit','-framework','CoreGraphics','-framework','Security',
+                    '-framework','OpenGL','-framework','AppKit','-framework','AudioToolbox','-framework','CoreAudio','-framework','Metal','-framework','QuartzCore','-framework','CoreGraphics','-framework','Security',
                     '-framework','CoreServices','-framework','CoreFoundation','-Wl,-pagezero_size,0x10000',
                     '-Wl,-rpath,@executable_path/../Frameworks','-Wl,-rpath,'+str(SDL/'lib'),
                     '-o',str(BUILD/'MeleeUnlocked')],check=True)

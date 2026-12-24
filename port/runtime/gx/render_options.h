@@ -21,7 +21,12 @@ enum class SubFrameMode { Off, Extrapolate, Interpolate, Authored, AuthoredInter
 
 // Which graphics API renders the game. D3D12 is the default and the only one with DLSS; D3D11 is
 // for machines whose driver cannot start D3D12. Switching takes effect at the next launch.
-enum class RenderApi { D3D12, D3D11, Vulkan };
+enum class RenderApi { D3D12, D3D11, Vulkan, Metal };   // Metal: the Mac only (port/mac/gx_metal.mm)
+#ifdef __APPLE__
+constexpr RenderApi kDefaultRenderApi = RenderApi::Metal;
+#else
+constexpr RenderApi kDefaultRenderApi = RenderApi::D3D12;
+#endif
 
 // How the 640x480 image is fitted to the window. Presentation only: it changes nothing the game
 // computes, so it cannot desync and two players in one match may pick different values.
@@ -46,7 +51,7 @@ struct RenderOptions {
   // the translated guest's Slippi/Gecko patch hooks. Keep that distinction explicit in the UI and
   // in presentation defaults without changing the user's saved Legacy settings.
   bool native_source = false;
-  RenderApi api = RenderApi::D3D12;   // --backend d3d11|d3d12, or "backend" in port-settings.ini
+  RenderApi api = kDefaultRenderApi;
   bool api_chosen = false;            // the player picked the backend in the settings: kept as is, never switched for them
   int shffl_online_dpad = 0;  // Game sees all directions, only Up, or none. SHFFL always reads raw input.
   int audio_mode = 0;              // 0 Auto (adaptive, remembered per device), 1 Low latency (fixed), 2 Exclusive, 3 ASIO
@@ -235,7 +240,7 @@ struct RenderOptions {
   // back rather than a hardcoded default, so what they had is kept here while it is on. Both the
   // switch and the kept values are saved in port-settings.ini, so the state survives a restart.
   struct LowSpecPrevious {
-    RenderApi api = RenderApi::D3D12;
+    RenderApi api = kDefaultRenderApi;
     double fps_cap = -1;   // the defaults above: the monitor's rate, Predict ahead
     int efb_scale = 0, ssaa = 1, anisotropy = 16, effects_level = 0, dlss_mode = 0;
     SubFrameMode subframe = SubFrameMode::Authored;
