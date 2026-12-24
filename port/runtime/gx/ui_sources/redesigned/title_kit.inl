@@ -643,6 +643,13 @@ inline void draw_ticks(const Frame& f) {
 }
 
 // ---- Hint: (F1) PC SETTINGS, LabelL 18u mist at (64, 944 centre). No legal line on screen. ----
+#ifdef __APPLE__
+inline constexpr auto kSettingsKey = "Esc";
+inline constexpr auto kSettingsLabel = "SETTINGS";
+#else
+inline constexpr auto kSettingsKey = "F1";
+inline constexpr auto kSettingsLabel = "PC SETTINGS";
+#endif
 inline void draw_hint(const Frame& f) {
   float a = f.in(0.300f, mo::kMicro) * f.alpha;
   const float u = f.u;
@@ -651,13 +658,13 @@ inline void draw_hint(const Frame& f) {
   if (a <= 0.001f) return;
   const float cy = std::round(f.Y(944.0f));
   float hx = hx0;
-  hx += theme::draw_glyph(f.dl, *f.fonts, Glyph::Key, ImVec2(hx, cy), u, a, "F1") + 10.0f * u;
+  hx += theme::draw_glyph(f.dl, *f.fonts, Glyph::Key, ImVec2(hx, cy), u, a, kSettingsKey) + 10.0f * u;
   const Type lt = theme::role(*f.fonts, Role::LabelL, u, 18.0f);
   TextOpts lo;
   lo.tracking = lt.tracking;
   lo.upper = true;
   const float lcap = theme::cap_height(lt.font, lt.px);
-  theme::draw_text(f.dl, lt, ImVec2(std::round(hx), std::round(cy + lcap * 0.5f)), tok::mist(a), "PC SETTINGS", lo);
+  theme::draw_text(f.dl, lt, ImVec2(std::round(hx), std::round(cy + lcap * 0.5f)), tok::mist(a), kSettingsLabel, lo);
 }
 
 // ---- Signal plate: PRESS START in BC 800 68u. Entrance: scales X from 20% (base, snap, 40 ms late),

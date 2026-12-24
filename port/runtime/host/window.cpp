@@ -3043,21 +3043,29 @@ void input_poll(PadState out[4]) {
   input_debug_snapshot(debug);
 }
 
-namespace {
 // A short on-screen name for a key, the ones the settings page shows for the common keys.
-bool short_key_name(int vk, char* out, size_t n) {
+bool input_key_label(int vk, char* out, size_t n) {
   if ((vk >= 'A' && vk <= 'Z') || (vk >= '0' && vk <= '9')) { std::snprintf(out, n, "%c", (char)vk); return true; }
   if (vk >= VK_F1 && vk <= VK_F12) { std::snprintf(out, n, "F%d", vk - VK_F1 + 1); return true; }
   if (vk >= VK_NUMPAD0 && vk <= VK_NUMPAD0 + 9) { std::snprintf(out, n, "Num %d", vk - VK_NUMPAD0); return true; }
   const char* name = nullptr;
   switch (vk) {
+#ifdef __APPLE__
+    case VK_RETURN: name = "Return"; break;
+    case VK_LWIN: case VK_RWIN: name = "Cmd"; break;
+    case VK_MENU: case VK_LMENU: case VK_RMENU: name = "Option"; break;
+    case VK_BACK: name = "Delete"; break;
+    case VK_DELETE: name = "Fwd Delete"; break;
+    case VK_ESCAPE: name = "Esc"; break;
+#else
     case VK_RETURN: name = "Enter"; break;
+    case VK_MENU: case VK_LMENU: case VK_RMENU: name = "Alt"; break;
+    case VK_BACK: name = "Backspace"; break;
+#endif
     case VK_SPACE: name = "Space"; break;
     case VK_TAB: name = "Tab"; break;
     case VK_SHIFT: case VK_LSHIFT: case VK_RSHIFT: name = "Shift"; break;
     case VK_CONTROL: case VK_LCONTROL: case VK_RCONTROL: name = "Ctrl"; break;
-    case VK_MENU: case VK_LMENU: case VK_RMENU: name = "Alt"; break;
-    case VK_BACK: name = "Backspace"; break;
     case VK_LEFT: name = "Left"; break;
     case VK_RIGHT: name = "Right"; break;
     case VK_UP: name = "Up"; break;
@@ -3078,8 +3086,6 @@ bool short_key_name(int vk, char* out, size_t n) {
   std::snprintf(out, n, "%s", name);
   return true;
 }
-}  // namespace
-
 void window_set_shffl_online_dpad(int mode) { g_shffl_online_dpad.store(mode, std::memory_order_relaxed); }
 
 bool input_keyboard_button_label(int port, uint16_t pad_button, char* out, size_t n) {
@@ -3088,7 +3094,7 @@ bool input_keyboard_button_label(int port, uint16_t pad_button, char* out, size_
   int vk = 0;
   for (size_t i = 0; i < (size_t)BindAction::Count; ++i)
     if (kActionPadBit[i] == pad_button) { vk = g_key_bindings.vk[i]; break; }
-  return vk != 0 && short_key_name(vk, out, n);
+  return vk != 0 && input_key_label(vk, out, n);
 }
 
 // Mid-tick test press and change detection for the tick re-run (host.h).

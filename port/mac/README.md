@@ -125,13 +125,19 @@ a regular titled/resizable window. Invalid/missing IDs select a regular SDL wind
 privacy grants are used. The adapter reads only the target window's bounds,
 layer, number and owner PID, plus window-ID membership.
 
-**Windowed/full screen:** without embedding, the host uses tonight's SDL window
-and GL surface update behavior. `--fullscreen` starts hidden and shows the first
-complete game picture in desktop fullscreen. Alt+Enter toggles fullscreen;
-Escape first leaves SDL or native AppKit fullscreen without opening the menu.
-Windowed Escape retains menu/back behavior. F1 opens settings and F11 the legacy
-settings panel. After parent-loss fallback these normal window controls resume,
-without automatically entering fullscreen.
+**Mac shortcuts** apply to the standalone game in both windowed and fullscreen modes.
+
+| Keys | Action |
+| --- | --- |
+| Cmd+period, Cmd+comma or F1 | Open or close Settings, including during replays |
+| Esc | Open Settings or go back. With no overlay open during playback, exit the replay. |
+| Cmd+F or / | Search in Settings |
+| Option+Return | Toggle fullscreen |
+| Shift+Esc | Leave fullscreen |
+| F11 | Toggle the legacy menu when enabled |
+
+Some keyboards require Fn with function keys. The embedded YouGame window
+keeps its own Escape and fullscreen controls.
 
 For either mode the app passes `--iso`, `--threaded-renderer`, `--settings-path`,
 `--user-dir`, `--replay-dir`, `--card-dir`, `--log-file`, `--shader-cache`,
@@ -277,9 +283,8 @@ clang and `--parallel 2`; the per-compiler launcher also checks memory.
 ## M3-parity update (2026-10-25)
 
 The full host now has the M2 GL surface update and probe, a hidden-until-first-frame
-`--fullscreen` start, and Escape exits either SDL fullscreen or the green button's
-AppKit fullscreen before the menu sees the key. Windowed Escape retains the
-existing menu behavior. The YouGame bridge, menu/settings and netplay code remain
+`--fullscreen` start, and Shift+Esc exits either SDL fullscreen or the green button's
+AppKit fullscreen. Plain Escape retains menu behavior. The YouGame bridge, menu/settings and netplay code remain
 in this full target; this work does not validate desktop datagram handoff.
 
 Unseen HLSL stages go to **one translation worker**. Only that worker runs
@@ -375,12 +380,12 @@ m3check graphics --scale 2 --sync-shaders
 m3check graphics --scale 2
 m3check graphics --scale 2 --seed
 
-# Windowed resize, SDL fullscreen + Escape, and green-button fullscreen + Escape.
+# Windowed resize, SDL fullscreen + Shift+Esc, and green-button fullscreen + Shift+Esc.
 m3check graphics --windowed --scale 2 --seed --video-test resize
 m3check graphics --windowed --scale 2 --seed --video-test sdl
 m3check graphics --windowed --scale 2 --seed --video-test appkit
 
-# Deferred fullscreen launch + Escape; separately, windowed Escape opens the menu.
+# Deferred fullscreen launch + Shift+Esc. Windowed Escape opens the menu.
 m3check graphics --windowed --scale 2 --seed --fullscreen --video-test escape
 m3check graphics --windowed --scale 2 --seed --video-test menu
 ```
@@ -395,7 +400,7 @@ frames and zero differing values for each rendered parity run.
 
 The log must report `surface probe ... full size` after resize/fullscreen, never
 `SMALLER than the window`. Fullscreen must fill the desktop with the game at the
-selected aspect, with no old-size picture in its middle. Escape logs
+selected aspect, with no old-size picture in its middle. Shift+Esc logs
 `leaving full screen (menu untouched)` and must leave the process alive. The
 fullscreen-start log must say `first frame ... showing the window in full screen`;
 no visible startup window precedes that picture. The separate menu run must

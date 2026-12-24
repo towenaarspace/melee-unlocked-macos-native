@@ -10,9 +10,14 @@
 #include "embed_mac.h"
 #include "embed_mac_pixels.h"
 #include "embed_mac_screenshot.h"
+#include "gx_metal_embed.h"
+#include "gx_metal_settings.h"
+#include "imgui.h"
+#include "backends/imgui_impl_metal.h"
 #include "../runtime/gx/gx_backend.h"
 #include "../runtime/gx/gx_shader.h"
 #include "../runtime/gx/gx_texture.h"
+#include "../runtime/hle/exi_slippi.h"
 #include "../runtime/host/test_env.h"
 #include "../runtime/hle/yougame_parity.h"
 #ifdef YOUGAME_AGENT_TEST_HOOK
@@ -301,10 +306,16 @@ class MetalBackend final : public Backend {
   void init_utilities();
   Object<id<MTLRenderPipelineState>> startup_pipeline(id<MTLFunction>, id<MTLFunction>, MTLPixelFormat,
                                                       bool, uint32_t = 0x18, bool = false);
-  void load_recipes();
+  bool load_recipes();
   std::shared_ptr<Pipeline> queue_recipe(const Recipe&);
   id<MTLRenderPipelineState> pipeline(const DrawCall&, bool urgent = true);
   void update_widescreen();
+  // As gx_vulkan.cpp: the widescreen setting also drives the game's widescreen code, and the window
+  // follows it only on scenes that can widen.
+  bool frame_widenable_ = false, widescreen_sent_ = false, fod_sent_ = false;
+  // The PC settings panel (gx_metal_settings.h), drawn over the finished picture.
+  bool settings_ = false;
+  void draw_settings(id<MTLTexture> target);
   void update_embed_scale();
   id<MTLDepthStencilState> depth_state(uint32_t);
   id<MTLSamplerState> sampler(const TextureRef&);
@@ -367,6 +378,7 @@ class MetalBackend final : public Backend {
   std::unordered_map<PipelineKey, std::shared_ptr<Pipeline>, PipelineHash> pipelines_;
   std::shared_ptr<Compiler> compiler_ = std::make_shared<Compiler>();
   bool sync_shaders_ = false;
+  Clock::duration pipeline_grace_{};
   std::vector<std::thread> workers_;
   void stop_compiler();
 };
@@ -505,13 +517,17 @@ MetalBackend::MetalBackend(SDL_Window* window, int width, int height, const Rend
     pass.depthAttachment.texture = depth_.get(); pass.depthAttachment.loadAction = MTLLoadActionClear;
     pass.depthAttachment.clearDepth = 0; pass.depthAttachment.storeAction = MTLStoreActionStore;
     [[command renderCommandEncoderWithDescriptor:pass] endEncoding]; [command commit]; [command waitUntilCompleted];
-    if (options_.pc_settings) host::log("settings panel: not on Metal yet");
+    if (options_.pc_settings) {
+      metal_settings::create(window_, options_);
+      settings_ = ImGui_ImplMetal_Init(device_.get());
+      if (!settings_) { metal_settings::destroy(); host::log("metal: settings panel unavailable (ImGui's Metal renderer could not start)"); }
+    }
     const char* sync = host::test_env::getenv("MELEE_SYNC_SHADERS");
     sync_shaders_ = sync && std::strcmp(sync, "1") == 0;
     host::log("metal: shader mode: %s", sync_shaders_ ? "synchronous (diagnostic; wait for worker, no fallback)" : "asynchronous (non-blocking fallback)");
     host::log("metal: %s | EFB x%d | 12 startup fallback pipelines; GX pipelines compile on worker", device_.get().name.UTF8String, scale_);
     update_widescreen();
-    load_recipes();
+    const bool imported_gl = load_recipes();
     host::log("metal: compiler workers 4; shared stages/functions; demand-priority queue");
     try {
       for (unsigned i = 0; i < 4; ++i) {
@@ -529,6 +545,18 @@ MetalBackend::MetalBackend(SDL_Window* window, int width, int height, const Rend
           { std::lock_guard<std::mutex> lock(context->mutex_); --context->active_; }
           throw;
         }
+      }
+      // A GL import can translate many stages. Give workers a bounded head
+      // start before gameplay. Warm starts and live draws never wait here.
+      if (imported_gl) {
+        const auto start = Clock::now();
+        std::unique_lock<std::mutex> lock(compiler_->mutex_);
+        compiler_->wake_.wait_for(lock, std::chrono::seconds(3), [&] {
+          return compiler_->built_.load() + compiler_->failed_.load() >= pipelines_.size();
+        });
+        lock.unlock();
+        host::log("metal: GL import built %u of %zu pipelines in %.1f ms",
+                  compiler_->built_.load(), pipelines_.size(), milliseconds(start));
       }
     } catch (...) { stop_compiler(); throw; }
   }
@@ -787,7 +815,7 @@ void Compiler::build(const Job& job, id<MTLBinaryArchive> archive) {
   job.result->state = completion->pipeline;
   job.result->error = completion->error;
 }
-void MetalBackend::load_recipes() {
+bool MetalBackend::load_recipes() {
   auto load = [&](const std::filesystem::path& path, bool allow_gl_seed) {
     const auto bytes = shader_translation::read_text(path);
     uint64_t magic = 0;
@@ -808,7 +836,8 @@ void MetalBackend::load_recipes() {
       host::log("metal: ignoring incompatible %s recipes", gl_seed ? "GL seed" : "cached"); return false;
     }
     uint64_t rejected = 0;
-    for (uint64_t i = 0; i < count; ++i) {
+    const auto before = pipelines_.size();
+    for (uint64_t i = 0; i < count && pipelines_.size() < 16384; ++i) {
       Recipe recipe{};
       if (gl_seed) {
         GLRecipe legacy{};
@@ -830,8 +859,8 @@ void MetalBackend::load_recipes() {
     if (rejected) host::log("metal: skipped %llu invalid recipe records in %s",
       (unsigned long long)rejected, path.c_str());
     host::log("metal: queued %zu %s pipeline recipes before guest startup (%llu source records)",
-      pipelines_.size(), gl_seed ? "GL seed" : "cached", (unsigned long long)count);
-    return count != rejected;
+      pipelines_.size() - before, gl_seed ? "GL seed" : "cached", (unsigned long long)count);
+    return pipelines_.size() > before;
   };
   const char* root = std::getenv("MELEE_SHADER_SEED");
   if (root && *root) {
@@ -841,13 +870,19 @@ void MetalBackend::load_recipes() {
   }
   compiler_->seed_cache_ = seed_cache_;
   if (!seed_cache_.empty()) host::log("metal: MSL seed directory %s", seed_cache_.c_str());
-  if (load(cache_ / "recipes.bin", false)) return;
+  const bool cached = load(cache_ / "recipes.bin", false);
+  // Fill gaps in the player's Metal cache with local GL draw states at
+  // this EFB scale. queue_recipe deduplicates them against native entries.
+  const auto gl_dir = "gx-gl410-v2-s" + std::to_string(scale_);
+  if (!root) return load(cache_.parent_path() / gl_dir / "recipes.bin", true);
+  if (cached) return false;
   // Like GL, an empty value explicitly disables the bundle seed. This is a
   // normal startup input, not a diagnostic override suppressed by vanilla-only.
-  if (!root || !*root) { host::log("metal: GL seed disabled; no cached recipes"); return; }
-  if (!seed_cache_.empty() && load(seed_cache_ / "recipes.bin", true)) return;
-  const auto seed = std::filesystem::path(root) / ("gx-gl410-v2-s" + std::to_string(scale_)) / "recipes.bin";
+  if (!*root) { host::log("metal: GL seed disabled; no cached recipes"); return false; }
+  if (!seed_cache_.empty() && load(seed_cache_ / "recipes.bin", true)) return false;
+  const auto seed = std::filesystem::path(root) / gl_dir / "recipes.bin";
   if (!load(seed, true)) host::log("metal: no usable GL seed recipes at %s", seed.c_str());
+  return false;
 }
 void Compiler::save_recipes() {
   std::vector<Recipe> recipes;
@@ -887,8 +922,21 @@ id<MTLRenderPipelineState> MetalBackend::pipeline(const DrawCall& draw, bool urg
   const auto result = queue_recipe(recipe);
   if (result->ready.load(std::memory_order_acquire) && result->state) return result->state.get();
   if (urgent) {
-    int64_t unset = 0; result->first_demand.compare_exchange_strong(unset, clock_ticks());
+    int64_t unset = 0;
+    const bool first = result->first_demand.compare_exchange_strong(unset, clock_ticks());
     result->last_frame.store(submitted_ + 1); result->demand_draws.fetch_add(1);
+    // New blend variants often finish in a fraction of a millisecond when
+    // both shader stages are hot. Share one deadline budget across all new
+    // pipelines this frame. Never wait again on a slow translation.
+    if (first && !sync_shaders_ && pipeline_grace_ > Clock::duration::zero()) {
+      const auto start = Clock::now();
+      std::unique_lock<std::mutex> lock(compiler_->mutex_);
+      const bool ready = compiler_->wake_.wait_until(lock, start + pipeline_grace_, [&] {
+        return result->ready.load(std::memory_order_acquire);
+      });
+      pipeline_grace_ -= Clock::now() - start;
+      if (ready && result->state) return result->state.get();
+    }
   }
   if (urgent && sync_shaders_) {
     // Pixel comparisons must exercise the generated material/lighting/TEV
@@ -1144,6 +1192,16 @@ void MetalBackend::log_drawable_size() {
   logged_drawable_size_ = size;
   host::log("metal: drawable %.0fx%.0f", size.width, size.height);
 }
+void MetalBackend::draw_settings(id<MTLTexture> target) {
+  end_encoder();
+  MTLRenderPassDescriptor* pass = [MTLRenderPassDescriptor renderPassDescriptor];
+  pass.colorAttachments[0].texture = target;
+  pass.colorAttachments[0].loadAction = MTLLoadActionLoad; pass.colorAttachments[0].storeAction = MTLStoreActionStore;
+  id<MTLRenderCommandEncoder> encoder = [command_.get() renderCommandEncoderWithDescriptor:pass];
+  encoder.label = @"Settings panel";
+  ImGui_ImplMetal_RenderDrawData(ImGui::GetDrawData(), command_.get(), encoder);
+  [encoder endEncoding];
+}
 void MetalBackend::present(const Frame& frame, const EfbCopy& copy) {
   end_encoder();
   int w = 0, h = 0;
@@ -1171,7 +1229,7 @@ void MetalBackend::present(const Frame& frame, const EfbCopy& copy) {
   if (!drawable) { mac_embed::screenshot_failed(screenshot); host::log("metal: nextDrawable unavailable at simulation %llu", (unsigned long long)frame.sequence); return; }
   // Use GL's lround fit and floor centering, converting its bottom-left Y to
   // Metal's top-left Y. Fractional viewports shift sampling and leak into bars.
-  const double aspect = presented_aspect(options_, w, h, false);
+  const double aspect = presented_aspect(options_, w, h, frame_widenable_);
   int output_w = w, output_h = std::lround(w / aspect);
   if (output_h > h) { output_h = h; output_w = std::lround(h * aspect); }
   int rw = 0, rh = 0;
@@ -1183,6 +1241,14 @@ void MetalBackend::present(const Frame& frame, const EfbCopy& copy) {
   BlitConstants constants{{copy.src_w / float(EFB_WIDTH), copy.src_h / float(EFB_HEIGHT),
     copy.src_x / float(EFB_WIDTH), copy.src_y / float(EFB_HEIGHT)}, 1};
   blit(color_.get(), drawable.texture, constants, false, &viewport, true);
+  if (settings_) {
+    // One panel frame per presented frame, as on OpenGL; ImGui's frame needs the target's format.
+    MTLRenderPassDescriptor* pass = [MTLRenderPassDescriptor renderPassDescriptor];
+    pass.colorAttachments[0].texture = drawable.texture;
+    ImGui_ImplMetal_NewFrame(pass);
+    metal_settings::frame(options_, frame, w, h, frame_widenable_);
+    draw_settings(drawable.texture);
+  }
   ++presented_;
   // Generic captures without MELEE_TEST_SHOT render the same presentation pass
   // into a private texture; a framebuffer-only drawable cannot be a blit source.
@@ -1194,6 +1260,7 @@ void MetalBackend::present(const Frame& frame, const EfbCopy& copy) {
         slot_->capture_image.get().height != drawable.texture.height)
       slot_->capture_image = make_texture(w, h, MTLPixelFormatBGRA8Unorm);
     blit(color_.get(), slot_->capture_image.get(), constants, false, &viewport, true);
+    if (settings_) draw_settings(slot_->capture_image.get());   // the capture shows what the player saw
     capture(slot_->capture_image.get(), frame);
   } else if (generic) capture(drawable.texture, frame);
   test_shot(drawable.texture, frame);
@@ -1413,6 +1480,7 @@ void MetalBackend::submit_frame(const Frame& frame, const DrawMatrices* override
     const auto start = Clock::now();
     phases_ = {};
     const auto fallback_before = fallback_draws_;
+    pipeline_grace_ = std::chrono::microseconds(600);
     const auto built_before = compiler_->built_.load();
     slot_ = &slots_[submitted_++ % 3];
     const auto wait = Clock::now();
@@ -1430,6 +1498,9 @@ void MetalBackend::submit_frame(const Frame& frame, const DrawMatrices* override
     require(bool(command_), "Metal command buffer unavailable");
     command_.get().label = @"GX frame";
     update_embed_scale();
+    frame_widenable_ = frame_has_widenable_scene(frame);
+    if (options_.widescreen != widescreen_sent_) { widescreen_sent_ = options_.widescreen; slippi::request_widescreen(options_.widescreen); }
+    if (options_.fod_reflections != fod_sent_) { fod_sent_ = options_.fod_reflections; slippi::request_fod_reflections(options_.fod_reflections); }
     update_widescreen();
     set_css_scene(frame.scene_major == 1 && frame.scene_minor == 0);
     set_main_projection(frame_scene_draw(frame));
@@ -1519,6 +1590,7 @@ void MetalBackend::stop_compiler() {
 MetalBackend::~MetalBackend() {
   const auto deadline = Clock::now() + std::chrono::milliseconds(500);
   stop_compiler();
+  if (settings_) { ImGui_ImplMetal_Shutdown(); metal_settings::destroy(); settings_ = false; }
   @autoreleasepool {
     compiler_->flush_compiler_log();
     // Reused slots retire in submission order; drain the final three in that

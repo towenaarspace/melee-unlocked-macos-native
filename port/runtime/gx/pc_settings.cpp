@@ -33,6 +33,7 @@
 #include "user_shader.h"
 #include <atomic>
 #include <memory>
+#include <cerrno>
 #include <cstring>
 #include <cstdarg>
 #include <cstdio>
@@ -769,6 +770,9 @@ static std::string hid_button_name(uint32_t mask) {
 
 static void format_key_label(int vk, char* buf, size_t n) {
   if (!vk) { std::snprintf(buf, n, "Unbound"); return; }
+#ifdef __APPLE__
+  if (host::input_key_label(vk, buf, n)) return;
+#endif
   if ((vk >= 'A' && vk <= 'Z') || (vk >= '0' && vk <= '9')) { std::snprintf(buf, n, "%c", (char)vk); return; }
   switch (vk) {
     case VK_RETURN: std::snprintf(buf, n, "Enter"); return;
@@ -2364,6 +2368,10 @@ static std::filesystem::path redesigned_side_path(const std::string& settings_pa
 }
 
 void load_pc_settings(RenderOptions& options, int& volume) {
+#ifdef __APPLE__
+  std::string mac_backend;
+  options.api_chosen = false;
+#endif
   host::send_logs::set_settings_path(options.settings_path);
   host::ds4_bindings_defaults();    // before the defaults are captured and the saved buttons read
   capture_default_bindings();   // the built-in buttons, before the saved ones replace them
@@ -2859,7 +2867,7 @@ void load_pc_settings(RenderOptions& options, int& volume) {
       // Low spec: the switch, then what the player had before it was turned on, so turning it off
       // after a restart still restores their own settings rather than the defaults.
       else if (key == "lowspec") options.low_spec = value == "1";
-      else if (key == "lowspec_prev_backend") options.low_spec_previous.api = value == "d3d11" ? RenderApi::D3D11 : value == "vulkan" ? RenderApi::Vulkan : RenderApi::D3D12;
+      else if (key == "lowspec_prev_backend") options.low_spec_previous.api = value == "d3d11" ? RenderApi::D3D11 : value == "vulkan" ? RenderApi::Vulkan : value == "metal" ? RenderApi::Metal : RenderApi::D3D12;
       else if (key == "lowspec_prev_fps") { double rate = std::stod(value); if (rate == -1 || rate == 0 || rate >= 30) options.low_spec_previous.fps_cap = std::min(rate, 2000.0); }
       else if (key == "lowspec_prev_scale") { int n = std::stoi(value); if (n >= 0 && n <= 8) options.low_spec_previous.efb_scale = n; }
       else if (key == "lowspec_prev_ssaa") { int n = std::stoi(value); if (n >= 1 && n <= 4) options.low_spec_previous.ssaa = n; }
@@ -2880,7 +2888,11 @@ void load_pc_settings(RenderOptions& options, int& volume) {
       else if (key == "hp_settings") source_port::hackpack::settings_parse(value);
       else if (key == "discord_app_id") { if (value.find_first_not_of("0123456789") == std::string::npos && value.size() <= 24) options.discord_app_id = value; }
       else if (key == "backend_chosen") options.api_chosen = value == "1";
-      else if (key == "backend") options.api = value == "d3d11" ? RenderApi::D3D11 : value == "vulkan" ? RenderApi::Vulkan : RenderApi::D3D12;
+#ifdef __APPLE__
+      else if (key == "backend") mac_backend = value;
+#else
+      else if (key == "backend") options.api = value == "d3d11" ? RenderApi::D3D11 : value == "vulkan" ? RenderApi::Vulkan : value == "metal" ? RenderApi::Metal : RenderApi::D3D12;
+#endif
       else if (key == "volume") { volume = std::clamp(std::stoi(value), 0, 100); g_volume = volume; }
       else if (key.rfind("key_", 0) == 0) {
         for (int i = 0; i < (int)host::BindAction::Count; ++i)
@@ -2976,6 +2988,15 @@ void load_pc_settings(RenderOptions& options, int& volume) {
       }
     } catch (...) { /* Ignore a malformed preference, retaining the safe default. */ }
   }
+#ifdef __APPLE__
+  // Older Mac builds wrote d3d12 for both automatic and explicitly chosen OpenGL.
+  // Resolve after reading both keys, regardless of their order in the file.
+  options.api = kDefaultRenderApi;
+  if (mac_backend == "vulkan") options.api = RenderApi::Vulkan;
+  else if (mac_backend == "opengl" || mac_backend == "d3d11" ||
+           (mac_backend == "d3d12" && options.api_chosen))
+    options.api = RenderApi::D3D12;
+#endif
   // A controller saved before L and R were split into the click and the travel keeps playing as it
   // did. After the whole file, since a binding and its level can come in either order.
   split_old_trigger_tables();
@@ -4086,6 +4107,11 @@ void settings_context_create(void* window, bool open_at_startup) {
       if (e.type == SDL_MOUSEBUTTONDOWN || e.type == SDL_MOUSEBUTTONUP) { e.button.x = (int)std::lround(e.button.x / scale); e.button.y = (int)std::lround(e.button.y / scale); }
     }
     ImGui_ImplSDL2_ProcessEvent(&e);
+#ifdef __APPLE__
+    // Let Escape cancel typing without also leaving the settings page.
+    if (e.type == SDL_KEYDOWN && e.key.keysym.scancode == SDL_SCANCODE_ESCAPE &&
+        ImGui::GetIO().WantTextInput) return true;
+#endif
     return false;   // as on Windows: the window still sees every event
   });
 }
@@ -5792,6 +5818,14 @@ static bool replace_settings_file(const std::filesystem::path& temporary, const 
 static bool write_settings_file_impl(const SettingsState& state, const RenderOptions& options);
 static bool write_settings_file(const SettingsState& state, const RenderOptions& options) {
   if (write_settings_file_impl(state, options)) { g_settings_save_error.clear(); return true; }
+#ifdef __APPLE__
+  // macOS: errno names the reason (a folder the user cannot write to, a full disk).
+  const std::string reason = std::strerror(errno);
+  if (g_settings_save_error.empty())
+    host::log("settings: could not save %s (%s)", options.settings_path.c_str(), reason.c_str());
+  g_settings_save_error = "Settings could not be saved to " + options.settings_path + " (" + reason +
+                          "). Check that your user account can write to that folder.";
+#else
   const unsigned long code = GetLastError();
   const std::string reason = code == ERROR_ACCESS_DENIED ? "Windows denied access" : "error " + std::to_string(code);
   if (g_settings_save_error.empty())
@@ -5799,6 +5833,7 @@ static bool write_settings_file(const SettingsState& state, const RenderOptions&
   g_settings_save_error = "Settings could not be saved to " + options.settings_path + " (" + reason +
                           "). Move the game folder somewhere you can write to (not Program Files), or allow "
                           "the game in Windows Security > Controlled folder access.";
+#endif
   return false;
 }
 static bool write_settings_file_impl(const SettingsState& state, const RenderOptions& options) {
@@ -5859,7 +5894,11 @@ static bool write_settings_file_impl(const SettingsState& state, const RenderOpt
        << "\ndlss5defaults 2"
 #endif
        << "\nbackend_chosen " << (options.api_chosen ? 1 : 0)
-       << "\nbackend " << (options.api == RenderApi::D3D11 ? "d3d11" : options.api == RenderApi::Vulkan ? "vulkan" : "d3d12")
+#ifdef __APPLE__
+       << "\nbackend " << (options.api == RenderApi::Metal ? "metal" : options.api == RenderApi::Vulkan ? "vulkan" : "opengl")
+#else
+       << "\nbackend " << (options.api == RenderApi::D3D11 ? "d3d11" : options.api == RenderApi::Vulkan ? "vulkan" : options.api == RenderApi::Metal ? "metal" : "d3d12")
+#endif
        << "\ncrt_filter " << options.crt_filter << "\ncrt_curve " << options.crt_curve << "\nborderart " << options.border_art << "\nborderedge " << options.border_edge << "\nshaderpreset " << options.shader_preset <<"\nsharpness " << options.sharpness << "\nssao " << options.screen_space_ao << "\nbrightness " << options.brightness
        << "\ncontrast " << options.contrast << "\nvibrance " << options.vibrance
        << "\nanisotropy " << options.anisotropy << "\nssaa " << options.ssaa << "\nmsaa " << options.msaa
@@ -5976,7 +6015,7 @@ static bool write_settings_file_impl(const SettingsState& state, const RenderOpt
        << "\narcade_grid_rgb " << std::hex << options.arcade_grid_rgb << std::dec
        // Low spec: the switch, and the settings it is holding for the player while it is on.
        << "\nlowspec " << (options.low_spec ? 1 : 0)
-       << "\nlowspec_prev_backend " << (options.low_spec_previous.api == RenderApi::D3D11 ? "d3d11" : options.low_spec_previous.api == RenderApi::Vulkan ? "vulkan" : "d3d12")
+       << "\nlowspec_prev_backend " << (options.low_spec_previous.api == RenderApi::D3D11 ? "d3d11" : options.low_spec_previous.api == RenderApi::Vulkan ? "vulkan" : options.low_spec_previous.api == RenderApi::Metal ? "metal" : "d3d12")
        << "\nlowspec_prev_fps " << options.low_spec_previous.fps_cap
        << "\nlowspec_prev_scale " << options.low_spec_previous.efb_scale
        << "\nlowspec_prev_ssaa " << options.low_spec_previous.ssaa
@@ -6758,11 +6797,9 @@ bool settings_frame(SettingsState& state, RenderOptions& options) {
 #else
   ImGui_ImplSDL2_NewFrame();
 #endif
-  // The backend has just set the display size in pixels. On a scaled frame (the standalone settings
-  // window on a scaled display, the game window above 1080 pixels high) lay it out in smaller units
-  // instead and let the framebuffer scale draw it at full size (see g_frame_ui_scale). Rounded up so
-  // a panel that fills the window still covers the last pixel row. At a scale of 1 the display size
-  // is left alone.
+  // On macOS SDL reports the window and pointer in points. Keep layout in those
+  // units and compose the UI zoom with the drawable scale at render time.
+  // Round the zoomed layout up so a full-window panel covers the last pixel row.
   {
     auto& io = ImGui::GetIO();
     g_frame_pixel_size = io.DisplaySize;
@@ -6772,7 +6809,12 @@ bool settings_frame(SettingsState& state, RenderOptions& options) {
     if (ui_scale != 1.0f)
       io.DisplaySize = ImVec2(std::ceil(io.DisplaySize.x / ui_scale - 0.001f),
                               std::ceil(io.DisplaySize.y / ui_scale - 0.001f));
+#ifdef __APPLE__
+    io.DisplayFramebufferScale.x *= ui_scale;
+    io.DisplayFramebufferScale.y *= ui_scale;
+#else
     io.DisplayFramebufferScale = ImVec2(ui_scale, ui_scale);
+#endif
     g_frame_ui_scale.store(ui_scale, std::memory_order_relaxed);
   }
 #ifdef YOUGAME_AGENT_TEST_HOOK
@@ -7718,7 +7760,11 @@ bool settings_frame(SettingsState& state, RenderOptions& options) {
       ImGui::SetNextWindowPos(ImVec2(10, 10), ImGuiCond_Appearing);
       ImGui::Begin((std::string(settings_lang::text("PC settings")) + "###legacy_old_settings").c_str(), &state.open, ImGuiWindowFlags_NoCollapse |
                    ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse);
+#ifdef __APPLE__
+      ImGui::TextUnformatted(yougame::stdio_bridge() ? yougame::parity::kMenuHint : "Cmd+. or F1 to return    Esc to go back");
+#else
       ImGui::TextUnformatted(yougame::stdio_bridge() ? yougame::parity::kMenuHint : "F1 or Esc: return to game");
+#endif
     } else {
       const float width = options.overlay_style == 0 ? std::min(560.0f, std::max(390.0f, display.x * 0.38f)) :
                           options.overlay_style == 1 ? std::min(1040.0f, display.x - 24.0f) :
@@ -8416,7 +8462,12 @@ bool settings_frame(SettingsState& state, RenderOptions& options) {
         if (app_display >= 0) ImGui::SetTooltip("%s", settings_lang::text("Full screen is the YouGame app's window. Shift+Esc leaves."));
         else ImGui::SetTooltip(settings_lang::text("Borderless fullscreen: the game's window covers the whole screen.\n"
                                "Exclusive fullscreen: the game takes the display over, or falls back to\n"
+#ifdef __APPLE__
+                               "borderless when macOS does not allow it.\n"
+                               "Option+Return toggles fullscreen. Shift+Esc leaves fullscreen.\n%s"), settings_lang::text(kExperimentalNote));
+#else
                                "borderless when Windows does not allow it.\n%s"), settings_lang::text(kExperimentalNote));
+#endif
       }
     }
     // Widescreen: True widescreen only. The Slippi code was offered here too until 0.9.63 (a saved
@@ -8900,7 +8951,11 @@ bool settings_frame(SettingsState& state, RenderOptions& options) {
       // The Lab view's own switch, beside the looks it belongs with (owner 11-20; it was under Overlays).
 #ifndef MELEE_NO_SLIPPI   // the Lab view is the Static Recomp's: no switch for it in the build without that engine
     if (kLabViewAvailable) {
+#ifdef __APPLE__
+    changed |= settings_toggle("Lab view (Cmd+F3)", &options.lab_view);
+#else
     changed |= settings_toggle("Lab view (Ctrl+F3)", &options.lab_view);
+#endif
     if (ImGui::IsItemHovered())
       ImGui::SetTooltip("%s", settings_lang::text("Draws matches the way Slippi Lab draws replays: flat character silhouettes\n"
                         "on a plain stage, over the game image. Display only, so it is safe online;\n"
@@ -9016,6 +9071,24 @@ bool settings_frame(SettingsState& state, RenderOptions& options) {
     // read again at the next launch (see load_pc_settings and --backend).
 #ifndef _WIN32
     // Linux: OpenGL, or Vulkan where a Vulkan 1.3 GPU is present. Direct3D, DLSS and XeSS are Windows parts.
+#ifdef __APPLE__
+    // Mac: OpenGL, Metal (port/mac/gx_metal.mm, always there) and Vulkan on MoltenVK where it starts.
+    {
+      std::vector<const char*> names{"Metal (default)", "OpenGL"};
+      std::vector<RenderApi> apis{RenderApi::Metal, RenderApi::D3D12};
+      if (vulkan_available()) { names.push_back("Vulkan (experimental)"); apis.push_back(RenderApi::Vulkan); }
+      int index = 0;
+      for (size_t i = 0; i < apis.size(); ++i) if (apis[i] == options.api) index = (int)i;
+      if (settings_combo("Graphics backend", &index, names.data(), (int)names.size())) {
+        options.api = apis[(size_t)index]; options.api_chosen = true; changed = true;
+        if (options.api == RenderApi::Vulkan) vulkan_forget_failed_starts();
+      }
+      if (ImGui::IsItemHovered())
+        ImGui::SetTooltip("%s", settings_lang::text("Metal is the Mac default.\nTry OpenGL if you see rendering problems.\nVulkan: runs on MoltenVK, which translates it to Metal."));
+      settings_hint("Takes effect at the next launch: save settings, then restart.");
+    }
+    if (false)
+#endif
     {
       const char* linux_backends[] = {"OpenGL (default)", "Vulkan (experimental)"};
       int linux_index = options.api == RenderApi::Vulkan ? 1 : 0;
@@ -9045,6 +9118,9 @@ bool settings_frame(SettingsState& state, RenderOptions& options) {
     const bool d3d11 = options.api == RenderApi::D3D11 || options.api == RenderApi::Vulkan;   // no DLSS or XeSS on either
     const bool vk_fsr = options.api == RenderApi::Vulkan;   // but FSR runs on Vulkan
 #endif
+#ifndef __APPLE__
+    // Not on the Mac: upscalers (DLSS, XeSS, FSR), frame generation, Reflex, HDR output and ray tracing
+    // are Direct3D 12 or NVIDIA parts, and the Mac renderers have none of them.
     const char* upscalers[] = {"Native", "DLAA", "DLSS Quality", "DLSS Balanced", "DLSS Performance", "DLSS Ultra Performance",
                                "XeSS AA", "XeSS Ultra Quality", "XeSS Quality", "XeSS Balanced", "XeSS Performance",
                                "FSR Native AA", "FSR Quality", "FSR Balanced", "FSR Performance", "FSR Ultra Performance"};
@@ -9723,6 +9799,7 @@ bool settings_frame(SettingsState& state, RenderOptions& options) {
                                      "", "67% (Quality)", "59% (Balanced)", "50% (Performance)", "33% (Ultra Performance)"};
       ImGui::TextWrapped(settings_lang::text("DLSS renders the game at %s of the window size (at 1080p about 1280x960) and upscales it. That is what DLSS is for in heavy games; Melee is cheap to render, so here it is a downgrade in sharpness, and Internal resolution and Anti-aliasing above are ignored while it is on. For the sharpest image choose Native, set Internal resolution to 3x or higher and Anti-aliasing to 4x SSAA (the Dolphin look), or choose DLAA (full resolution, DLSS used only as anti-aliasing)."), settings_lang::text(ratios[options.dlss_mode]));
     }
+#endif  // !__APPLE__
     // Border art: the files in the Borders folder, read when the list is opened or the page appears.
     {
       static std::vector<std::string> art_files;
@@ -9921,10 +9998,20 @@ bool settings_frame(SettingsState& state, RenderOptions& options) {
     int sharp = (int)std::lround(options.sharpness * 100.0f);
     if (settings_slider("Sharpening", &sharp, 0, 100, "%d%%")) { options.sharpness = sharp / 100.0f; changed = true; }
     int ao = (int)std::lround(options.screen_space_ao * 100.0f);
+#ifdef __APPLE__
+    // The Mac's OpenGL renderer has no ambient occlusion pass; the Vulkan one does.
+    if (options.api == RenderApi::Vulkan) {
+    if (settings_slider("Screen-space ambient occlusion", &ao, 0, 100, "%d%%")) { options.screen_space_ao = ao / 100.0f; changed = true; }
+    if (ImGui::IsItemHovered())
+      ImGui::SetTooltip(settings_lang::text("Depth-based contact shading. It uses the game's depth buffer (Vulkan backend).\n%s"),
+                        settings_lang::text(kExperimentalNote));
+    }
+#else
     if (settings_slider("Screen-space ambient occlusion", &ao, 0, 100, "%d%%")) { options.screen_space_ao = ao / 100.0f; changed = true; }
     if (ImGui::IsItemHovered())
       ImGui::SetTooltip(settings_lang::text("Depth-based contact shading. It uses the game's depth buffer and works on D3D11 and\n"
                         "D3D12; it is not RTX ray tracing.\n%s"), settings_lang::text(kExperimentalNote));
+#endif
     // Display adjustment over the finished picture, HUD included; 100% is neutral on all three.
     int bright = (int)std::lround(options.brightness * 100.0f);
     if (settings_slider("Brightness", &bright, 50, 150, "%d%%")) { options.brightness = bright / 100.0f; changed = true; }
@@ -10087,6 +10174,7 @@ bool settings_frame(SettingsState& state, RenderOptions& options) {
     // Diagnostics, texture dumping for pack makers and the DLSS 5 internals: nothing a player needs
     // while setting up the picture, so they sit here, closed until opened. Nothing was removed.
     if (settings_advanced_group(0, &changed)) {
+#ifndef __APPLE__   // NVIDIA Reflex: not on the Mac
       // For LDAT and monitors with the NVIDIA Reflex Latency Analyzer, not for playing.
       ImGui::BeginDisabled(d3d11);
       if (settings_toggle("Reflex flash indicator", &options.reflex_flash)) changed = true;
@@ -10095,6 +10183,7 @@ bool settings_frame(SettingsState& state, RenderOptions& options) {
         ImGui::SetTooltip("%s", settings_lang::text("Flashes a white square in the top left corner when A is pressed on port 1,\n"
                           "for monitors with the NVIDIA Reflex Latency Analyzer and for LDAT.\n"
                           "Needs Direct3D 12 and NVIDIA Reflex Low Latency On."));
+#endif
       if (settings_toggle("Display latency test", &options.latency_test)) changed = true;
       if (ImGui::IsItemHovered())
         ImGui::SetTooltip("%s", settings_lang::text("For photodiode testers that press X + D-pad Down (LDAT, pico lag testers).\n"
@@ -10204,6 +10293,23 @@ bool settings_frame(SettingsState& state, RenderOptions& options) {
         ImGui::SetTooltip("%s", settings_lang::text("SHFFL still reads the D-pad for music and volume. This only changes what the game receives in an online match."));
       if (media_plugin->panel_open()) state.open = false;   // one of its rows opened the panel
     }
+#ifdef __APPLE__
+    // Mac (port/mac/audio_coreaudio.cpp): CoreAudio's output unit. Two modes; the Windows ones
+    // (exclusive, ASIO, classic output) have no Mac counterpart, and a saved one plays as Auto.
+    {
+      const char* mac_audio_modes[] = {"Auto (recommended)", "Low latency"};
+      static const int mode_at_start = options.audio_mode == 1 ? 1 : 0;
+      int mac_mode = options.audio_mode == 1 ? 1 : 0;
+      if (settings_combo("Audio mode", &mac_mode, mac_audio_modes, 2)) {
+        options.audio_mode = mac_mode;
+        if (options.audio_mode == 1) options.audio_buffer_ms = 30;
+        host::audio_set_buffering(options.audio_mode, options.audio_buffer_ms);
+        changed = true;
+      }
+      if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", settings_lang::text("Auto: 5 ms CoreAudio buffers and a 32 ms queue, steady on any output.\nLow latency: 2.7 ms CoreAudio buffers and the queue you set below.\nBoth share the output with other apps and follow the macOS volume."));
+      if (mac_mode != mode_at_start) { ImGui::TextDisabled("%s", settings_lang::text("Applies after restart.")); restart_now_button("audio_mode"); }
+    }
+#else
     const char* audio_modes[] = {"Auto: Windows shared (recommended)", "Low latency: Windows shared", "WASAPI exclusive", "ASIO\xC2\xAE (audio interface)", "Compatibility: classic Windows output"};
     static const int mode_at_start = options.audio_mode;
     if (settings_combo("Audio mode", &options.audio_mode, audio_modes, 5)) {
@@ -10250,12 +10356,17 @@ bool settings_frame(SettingsState& state, RenderOptions& options) {
       }
       ImGui::TextDisabled("%s", settings_lang::text("ASIO uses driver outputs 1 and 2."));
     }
+#endif
     if (options.audio_mode == 1) {
       if (settings_slider("Audio buffer", &options.audio_buffer_ms, 5, 120, "%d ms")) {
         host::audio_set_buffering(options.audio_mode, options.audio_buffer_ms);
         changed = true;
       }
+#ifdef __APPLE__
+      if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", settings_lang::text("Less buffering reduces delay; too little can cause gaps. This controls the software buffer. CoreAudio and the audio device add their own delay."));
+#else
       if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", settings_lang::text("Less buffering reduces delay; too little can cause gaps. This controls the software buffer. Windows and the audio device add their own delay."));
+#endif
     }
     if (kShowFasterSoundEffects) {
       // Faster sound effects: Source Port only (the Static Recomp's sound code is the console's). The
@@ -10278,25 +10389,45 @@ bool settings_frame(SettingsState& state, RenderOptions& options) {
                           "plays as before. Only you hear the difference; online and in replays too. Source Port only."));
     }
     {
-      // Output device picker: the Windows default, or one named device (virtual cables, interfaces).
+      // Output device picker: the system default, or one named device (virtual cables, interfaces).
+#ifdef __APPLE__
+      const char* const kDefaultOutput = "System output";
+#else
+      const char* const kDefaultOutput = "Windows default";
+#endif
       static std::vector<host::AudioDevice> devices;
       static bool listed = false;
       if (!listed) { devices = host::audio_list_devices(); listed = true; }
       static const std::string device_at_start = options.audio_device;
-      std::string current = "Windows default";
+      std::string current = kDefaultOutput;
       for (const auto& d : devices) if (d.id == options.audio_device) current = d.name;
       ImGui::BeginDisabled(options.audio_mode == 3);
       if (settings_begin_combo("Output device", current.c_str())) {
-        if (settings_widgets::Selectable("Windows default", options.audio_device.empty())) { options.audio_device.clear(); changed = true; }
+        if (settings_widgets::Selectable(kDefaultOutput, options.audio_device.empty())) { options.audio_device.clear(); changed = true; }
         for (const auto& d : devices)
           if (settings_widgets::Selectable(d.name.c_str(), d.id == options.audio_device)) { options.audio_device = d.id; changed = true; }
         settings_end_combo();
       }
       if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
+#ifdef __APPLE__
+        ImGui::SetTooltip("%s", settings_lang::text("System output follows the output chosen in macOS, also when you switch it while playing.\nA named device stays on that device; if it is not connected, the system output plays."));
+#else
         ImGui::SetTooltip("%s", settings_lang::text("Used by Windows shared and WASAPI exclusive modes, and by Auto if ASIO cannot start."));
+#endif
       ImGui::EndDisabled();
       if (options.audio_device != device_at_start) { ImGui::TextDisabled("%s", settings_lang::text("Applies after restart.")); restart_now_button("audio_device"); }
     }
+#ifdef __APPLE__
+    if (host::audio_running()) {
+      ImGui::TextDisabled(settings_lang::text("Output latency: %u ms game queue + %u ms CoreAudio and device"),
+                          host::audio_target_ms(), host::audio_device_queue_ms());
+      ImGui::TextDisabled(settings_lang::text("CoreAudio buffer: %.1f ms"), host::audio_engine_period_us() / 1000.0f);
+      uint64_t held_ms = 0;
+      const auto gaps = host::audio_underruns(&held_ms);
+      ImGui::TextDisabled(settings_lang::text("Output gaps this session: %llu (%llu ms)"),
+                          (unsigned long long)gaps, (unsigned long long)held_ms);
+    }
+#else
     host::AsioStatus asio;
     if (host::audio_running() && host::audio_asio_info(&asio)) {
       const double rate = asio.sample_rate ? (double)asio.sample_rate : 48000.0;
@@ -10328,6 +10459,7 @@ bool settings_frame(SettingsState& state, RenderOptions& options) {
       ImGui::TextDisabled(settings_lang::text("Output gaps this session: %llu (%llu ms)"),
                           (unsigned long long)gaps, (unsigned long long)held_ms);
     }
+#endif
     if (settings_voice_chat()) changed = true;
         ImGui::PopItemWidth();
         if (settings_toggle("Menu sounds", &options.settings_menu_sounds)) {
@@ -11064,7 +11196,11 @@ bool settings_frame(SettingsState& state, RenderOptions& options) {
               {0x400u, "Spoof controller plugins", "Character select treats every port as having a controller.", false},
               {0x1000u, "Collision bubbles",
                kLabViewAvailable ? "Shows hitboxes and hurtboxes in matches, drawn inside the match itself.\n"
+#ifdef __APPLE__
+                                   "Lab view (Cmd+F3, Overlays) uses its own camera and flat silhouettes."
+#else
                                    "The Lab view (Ctrl+F3, Overlays) is a different tool: its own camera and flat silhouettes."
+#endif
                                  : "Shows hitboxes and hurtboxes in matches, drawn inside the match itself.", false},
               {0x2000u, "Input display", "An input display for matches and replays.\n"
                                          "The same setting as the Controller overlay (Overlays): switching one switches\n"
@@ -11743,7 +11879,12 @@ bool settings_frame(SettingsState& state, RenderOptions& options) {
     ImGui::TextUnformatted(settings_lang::text("In-game overlay"));
     changed |= settings_toggle("Auto-open in-game overlay on startup", &options.settings_open);
     if (ImGui::IsItemHovered())
-      ImGui::SetTooltip("%s", yougame::stdio_bridge() ? yougame::parity::kSettingsHint : "Off starts directly in the game. Press F1 to open the overlay anytime.");
+      ImGui::SetTooltip("%s", yougame::stdio_bridge() ? yougame::parity::kSettingsHint :
+#ifdef __APPLE__
+                        "Off starts directly in the game. Press Cmd+period or Cmd+comma to open Settings.");
+#else
+                        "Off starts directly in the game. Press F1 to open the overlay anytime.");
+#endif
 
     // ---- Input ----
     settings_section("Input");
@@ -12099,10 +12240,18 @@ bool settings_frame(SettingsState& state, RenderOptions& options) {
           if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", settings_lang::text("In a match: Panel puts a soft dark panel behind the chat lines so they read on any stage.\nNone: the lines alone, over the stage."));
         }
         if (chat::translator_available()) {   // Perfect Pivot is in Mods/Plugins
+#ifdef __APPLE__
+          static const char* const langs[] = {"Off", "English", "Spanish", "Automatic (this Mac's language)"};
+#else
           static const char* const langs[] = {"Off", "English", "Spanish", "Automatic (this PC's language)"};
+#endif
           ImGui::SetNextItemWidth(220.0f);
           chat_changed |= settings_combo("Translate chat (Perfect Pivot)", &cs.translate, langs, 4);
+#ifdef __APPLE__
+          if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", settings_lang::text("Other players' Spanish or English lines show in the language picked here.\nAutomatic: this Mac's language (Spanish macOS: Spanish, else English); the launcher's Mods page sets it too.\nTranslated offline on this Mac by Perfect Pivot (Firefox's translation engine): nothing is sent anywhere."));
+#else
           if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", settings_lang::text("Other players' Spanish or English lines show in the language picked here.\nAutomatic: this PC's language (Spanish Windows: Spanish, else English); the launcher's Mods page sets it too.\nTranslated offline on this PC by Perfect Pivot (Firefox's translation engine): nothing is sent anywhere."));
+#endif
         }
         {   // The online HUD (owner 12-04, required): Hide all, else each piece; everything shown by default.
           chat_changed |= settings_toggle("Hide all online HUD", &cs.hud_hide_all);
@@ -13596,8 +13745,16 @@ bool settings_frame(SettingsState& state, RenderOptions& options) {
     }
     changed |= settings_toggle("Show player nicknames above fighters", &options.show_player_nicknames);
     if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", settings_lang::text("Shows each online player's name at Melee's player-tag anchor. Local display only."));
+#ifdef __APPLE__
+    changed |= settings_toggle("Show the Settings shortcut in menus", &options.settings_hint);
+    if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", yougame::stdio_bridge() ? yougame::parity::kSettingsHint :
+        "Toggle Settings with Cmd+period, Cmd+comma or F1 (Fn+F1 on some keyboards).\n"
+        "Esc opens Settings or goes back. During replay playback, Esc exits the replay.\n"
+        "On a GameCube controller, press Start + D-pad Down + Z.");
+#else
     changed |= settings_toggle("Show the \"Settings: F1\" reminder in menus", &options.settings_hint);
     if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", yougame::stdio_bridge() ? yougame::parity::kSettingsHint : "F1, or Start + D-pad Down + Z on a GameCube controller, opens settings.");
+#endif
     changed |= settings_toggle("Show the note when skins are off online", &options.skin_online_notice);
     if (ImGui::IsItemHovered())
       ImGui::SetTooltip("%s", settings_lang::text("In an online mode, skins and stage mods that could change more than looks show as the\n"
@@ -13745,12 +13902,14 @@ bool settings_frame(SettingsState& state, RenderOptions& options) {
     }
     // ---- Advanced: developer readouts, apart from the player HUD above ----
     if (settings_advanced_group(1, &changed)) {
+#ifndef __APPLE__   // measured through NVIDIA's driver: not on the Mac
       changed |= settings_toggle("Render latency (under the FPS)", &options.reflex_stats);
       if (ImGui::IsItemHovered())
         ImGui::SetTooltip("%s", settings_lang::text("Shows the measured render latency under the FPS counter. Works whether or\n"
                           "not NVIDIA Reflex Low Latency (Video tab) is On, so Off has a number too.\n"
                           "Direct3D 12, and Vulkan on an NVIDIA card (its driver's frame report).\n"
                           "The full breakdown by stage is on the performance graph."));
+#endif
 #ifndef MELEE_NO_SLIPPI   // as for the Lab view switch above
       if (kLabViewAvailable) {
         // Only with the Lab view on, and only on the engine that has it.
@@ -13761,7 +13920,11 @@ bool settings_frame(SettingsState& state, RenderOptions& options) {
           ImGui::SetTooltip(settings_lang::text("While the Lab view is showing, the game's own 3D scene is not drawn at all,\n"
                             "since it would be covered anyway. Much lighter on the graphics card, so a\n"
                             "weak laptop runs smoother. The game itself runs exactly the same.%s"),
+#ifdef __APPLE__
+                            options.lab_view ? "" : settings_lang::text("\nTurn on Lab view (Cmd+F3) above to use it."));
+#else
                             options.lab_view ? "" : settings_lang::text("\nTurn on Lab view (Ctrl+F3) above to use it."));
+#endif
       }
 #endif
     }
@@ -14169,8 +14332,13 @@ bool settings_frame(SettingsState& state, RenderOptions& options) {
         state.menu_quit_focus_pending = true;
       }
       const std::string media_hint = media_row && media_plugin->menu_hint ? std::string("     ") + media_plugin->menu_hint : std::string();
+#ifdef __APPLE__
+      constexpr auto menu_keys = "ESC  BACK TO GAME     CMD+.  SETTINGS";
+#else
+      constexpr auto menu_keys = "ESC  BACK TO GAME     F1  SETTINGS";
+#endif
       draw->AddText(body_font, body_size, hint_at, hint_color,
-                    app ? yougame::parity::kMenuHint : media_hint.empty() ? "ESC  BACK TO GAME     F1  SETTINGS" : ("ESC  BACK TO GAME     F1  SETTINGS" + media_hint).c_str());
+                    app ? yougame::parity::kMenuHint : media_hint.empty() ? menu_keys : (menu_keys + media_hint).c_str());
     } else {
       if (action("##confirm_quit", app ? "BACK TO YOUGAME" : "QUIT", 0)) { state.menu_open = false; state.menu_quit = false; host::request_user_exit(); }
       ImGui::SetItemDefaultFocus();
@@ -14265,7 +14433,12 @@ bool settings_frame(SettingsState& state, RenderOptions& options) {
       ImGui::SetNextWindowBgAlpha(ImGui::GetTime() < 20.0 ? 0.8f : 0.35f);
       ImGui::Begin("SettingsButton", nullptr, ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoSavedSettings);
       clamp_overlay_window();
+#ifdef __APPLE__
+      ImGui::TextUnformatted(yougame::stdio_bridge() ? yougame::parity::kSettingsHint :
+                             "Settings  Esc / Cmd+. / F1   |   START + DOWN + Z");
+#else
       ImGui::TextUnformatted(yougame::stdio_bridge() ? yougame::parity::kSettingsHint : "Settings: F1  /  START + DOWN + Z");
+#endif
     ImGui::End();
     }
   }

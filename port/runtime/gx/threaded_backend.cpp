@@ -1083,7 +1083,7 @@ class ThreadedBackend final : public Backend {
           host::log("vulkan: not usable on this system; starting on the default renderer");
           options.api = options_.api = RenderApi::D3D12;
         }
-        host::window_prefer_vulkan(options.api == RenderApi::Vulkan);
+        host::window_prefer_vulkan(options.api == RenderApi::Vulkan || options.api == RenderApi::Metal);
 #ifdef __APPLE__
         if (options.fullscreen && visible) host::window_prefer_simple_fullscreen();
         const bool defer_show = visible && options.fullscreen;
